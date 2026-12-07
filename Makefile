@@ -1,4 +1,4 @@
-.PHONY: build test up down logs clean
+.PHONY: build test up build-up down logs clean
 
 build:
 	./mvnw clean package -DskipTests
@@ -8,6 +8,10 @@ test:
 
 up:
 	docker compose -f deploy/docker-compose.yml up -d
+
+build-up:
+	./mvnw clean package -DskipTests
+	docker compose -f deploy/docker-compose.yml up -d --build
 
 down:
 	docker compose -f deploy/docker-compose.yml down -v
