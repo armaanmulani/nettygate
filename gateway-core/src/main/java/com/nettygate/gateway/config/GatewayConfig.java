@@ -2,14 +2,21 @@ package com.nettygate.gateway.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.nettygate.common.model.ConfigSnapshot;
+import com.nettygate.common.model.Route;
+import com.nettygate.common.model.UpstreamGroup;
 
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 public record GatewayConfig(
         ServerConfig server,
-        UpstreamConfig upstream
+        Map<String, UpstreamGroup> upstreamGroups,
+        List<Route> routes
 ) {
     public record ServerConfig(
             int port,
@@ -19,22 +26,16 @@ public record GatewayConfig(
             int maxRequestBytes,
             int connectTimeoutMs,
             boolean accessLogEnabled
-    ) {
-        public ServerConfig(
-                int port,
-                int managementPort,
-                int bossThreads,
-                int workerThreads,
-                int maxRequestBytes
-        ) {
-            this(port, managementPort, bossThreads, workerThreads, maxRequestBytes, 5000, false);
-        }
-    }
-    
-    public record UpstreamConfig(
-            String host,
-            int port
     ) {}
+
+    public ConfigSnapshot toInitialSnapshot() {
+        return new ConfigSnapshot(
+                1L,
+                Instant.now(),
+                upstreamGroups != null ? upstreamGroups : Map.of(),
+                routes != null ? routes : List.of()
+        );
+    }
 
     public static GatewayConfig load() {
         try {
@@ -62,8 +63,6 @@ public record GatewayConfig(
         boolean accessLog = Boolean.parseBoolean(
                 System.getenv().getOrDefault("ACCESS_LOG_ENABLED", String.valueOf(cfg.server().accessLogEnabled()))
         );
-        String upstreamHost = System.getenv().getOrDefault("UPSTREAM_HOST", cfg.upstream().host());
-        int upstreamPort = envInt("UPSTREAM_PORT", cfg.upstream().port());
 
         return new GatewayConfig(
                 new ServerConfig(
@@ -75,7 +74,8 @@ public record GatewayConfig(
                         cfg.server().connectTimeoutMs(),
                         accessLog
                 ),
-                new UpstreamConfig(upstreamHost, upstreamPort)
+                cfg.upstreamGroups(),
+                cfg.routes()
         );
     }
 
