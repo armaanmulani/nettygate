@@ -57,7 +57,15 @@ class ProxyIntegrationTest {
 
         int upstreamPort = mockUpstream.getAddress().getPort();
         GatewayConfig config = new GatewayConfig(
-                new GatewayConfig.ServerConfig(0, 1, 2, 1024 * 1024, 1000),
+                new GatewayConfig.ServerConfig(
+                        0,           // port (ephemeral)
+                        0,           // managementPort (ephemeral)
+                        1,           // bossThreads
+                        2,           // workerThreads
+                        1024 * 1024, // maxRequestBytes
+                        1000,        // connectTimeoutMs
+                        false        // accessLogEnabled
+                ),
                 new GatewayConfig.UpstreamConfig("127.0.0.1", upstreamPort)
         );
         gatewayServer = new GatewayServer(config);

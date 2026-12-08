@@ -1,0 +1,99 @@
+package com.nettygate.gateway.metrics;
+
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.binder.jvm.ClassLoaderMetrics;
+import io.micrometer.core.instrument.binder.jvm.JvmGcMetrics;
+import io.micrometer.core.instrument.binder.jvm.JvmMemoryMetrics;
+import io.micrometer.core.instrument.binder.jvm.JvmThreadMetrics;
+import io.micrometer.core.instrument.binder.system.ProcessorMetrics;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
+
+public class MetricsRegistry {
+
+    private final PrometheusMeterRegistry registry;
+    private final LongAdder activeConnections = new LongAdder();
+    private final LongAdder inFlightRequests = new LongAdder();
+
+    public MetricsRegistry() {
+        this.registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+
+        // Standard JVM & CPU binders
+        new ClassLoaderMetrics().bindTo(registry);
+        new JvmMemoryMetrics().bindTo(registry);
+        new JvmGcMetrics().bindTo(registry);
+        new JvmThreadMetrics().bindTo(registry);
+        new ProcessorMetrics().bindTo(registry);
+
+        registry.gauge("gateway_active_connections", activeConnections, LongAdder::sum);
+        registry.gauge("gateway_inflight_requests", inFlightRequests, LongAdder::sum);
+    }
+
+    public void connectionOpened() {
+        activeConnections.increment();
+    }
+
+    public void connectionClosed() {
+        activeConnections.decrement();
+    }
+
+    public void requestStarted() {
+        inFlightRequests.increment();
+    }
+
+    public void requestCompleted(String route, int statusCode, long durationNanos) {
+        inFlightRequests.decrement();
+        String statusClass = (statusCode / 100) + "xx";
+        String boundedRoute = (route == null || route.isBlank()) ? "default" : route;
+
+        Counter.builder("gateway_requests_total")
+                .tag("route", boundedRoute)
+                .tag("status", String.valueOf(statusCode))
+                .tag("status_class", statusClass)
+                .register(registry)
+                .increment();
+
+        if (statusCode >= 500) {
+            Counter.builder("gateway_errors_total")
+                    .tag("route", boundedRoute)
+                    .tag("status", String.valueOf(statusCode))
+                    .register(registry)
+                    .increment();
+        }
+
+        Timer.builder("gateway_request_duration_seconds")
+                .tag("route", boundedRoute)
+                .tag("status_class", statusClass)
+                .publishPercentileHistogram()
+                .serviceLevelObjectives(
+                        Duration.ofNanos(250_000),
+                        Duration.ofNanos(500_000),
+                        Duration.ofMillis(1),
+                        Duration.ofMillis(2),
+                        Duration.ofMillis(5),
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(25),
+                        Duration.ofMillis(50),
+                        Duration.ofMillis(100),
+                        Duration.ofMillis(250),
+                        Duration.ofMillis(500),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(5)
+                )
+                .register(registry)
+                .record(durationNanos, TimeUnit.NANOSECONDS);
+    }
+
+    public String scrape() {
+        return registry.scrape();
+    }
+
+    public PrometheusMeterRegistry meterRegistry() {
+        return registry;
+    }
+}
