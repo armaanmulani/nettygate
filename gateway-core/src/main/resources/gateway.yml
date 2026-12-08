@@ -1,0 +1,10 @@
+server:
+  port: 8000
+  bossThreads: 1
+  workerThreads: 0 # 0 = Netty default (2 * CPU cores)
+  maxRequestBytes: 10485760 # 10 MB
+  connectTimeoutMs: 2000
+
+upstream:
+  host: "127.0.0.1"
+  port: 9001
