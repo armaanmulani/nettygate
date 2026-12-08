@@ -3,7 +3,7 @@ package com.nettygate.gateway.server;
 import com.nettygate.gateway.config.GatewayConfig;
 import com.nettygate.gateway.management.ManagementServer;
 import com.nettygate.gateway.metrics.MetricsRegistry;
-import com.nettygate.gateway.proxy.UpstreamConnector;
+import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.routing.ConfigHolder;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -32,6 +32,7 @@ public class GatewayServer {
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
     private ManagementServer managementServer;
+    private UpstreamConnectionPool connectionPool;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
@@ -57,9 +58,11 @@ public class GatewayServer {
                 ? EpollServerSocketChannel.class
                 : NioServerSocketChannel.class;
 
-        UpstreamConnector upstreamConnector = new UpstreamConnector(
+        connectionPool = new UpstreamConnectionPool(
+                config.pool(),
                 config.server().connectTimeoutMs(),
-                config.server().maxRequestBytes()
+                config.server().maxRequestBytes(),
+                metricsRegistry
         );
 
         ServerBootstrap bootstrap = new ServerBootstrap()
@@ -72,7 +75,7 @@ public class GatewayServer {
                 .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
                 .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(32 * 1024, 64 * 1024))
                 .childHandler(new ServerChannelInitializer(
-                        upstreamConnector,
+                        connectionPool,
                         configHolder,
                         config.server().maxRequestBytes(),
                         metricsRegistry,
@@ -83,11 +86,12 @@ public class GatewayServer {
         serverChannel = bindFuture.channel();
         int boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
 
-        log.info("NettyGate started on port {} [transport={}, routes={}, configVersion={}]",
+        log.info("NettyGate started on port {} [transport={}, routes={}, configVersion={}, maxPoolPerLoop={}]",
                 boundPort,
                 useEpoll ? "epoll" : "nio",
                 config.routes().size(),
-                configHolder.current().version());
+                configHolder.current().version(),
+                config.pool().maxConnectionsPerEventLoop());
         return boundPort;
     }
 
@@ -102,6 +106,9 @@ public class GatewayServer {
         }
         if (serverChannel != null) {
             serverChannel.close().syncUninterruptibly();
+        }
+        if (connectionPool != null) {
+            connectionPool.closeAll();
         }
         if (workerGroup != null) {
             workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();

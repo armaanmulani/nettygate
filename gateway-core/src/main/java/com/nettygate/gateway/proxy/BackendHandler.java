@@ -1,11 +1,13 @@
 package com.nettygate.gateway.proxy;
 
+import com.nettygate.gateway.pool.PooledConnection;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,65 +15,111 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
 
     private static final Logger log = LoggerFactory.getLogger(BackendHandler.class);
 
-    private final Channel clientChannel;
-    private final String requestId;
-    private final boolean keepClientAlive;
-    private boolean responseRelayed = false;
+    private PooledConnection pooledConnection;
+    private Channel clientChannel;
+    private String requestId;
+    private boolean keepClientAlive;
+    private boolean responseRelayed;
 
-    public BackendHandler(Channel clientChannel, String requestId, boolean keepClientAlive) {
-        // autoRelease = false because we explicitly forward the retained FullHttpResponse to clientChannel
+    public BackendHandler() {
         super(false);
+    }
+
+    public void attachRequest(PooledConnection conn, Channel clientChannel, String requestId, boolean keepClientAlive) {
+        this.pooledConnection = conn;
         this.clientChannel = clientChannel;
         this.requestId = requestId;
         this.keepClientAlive = keepClientAlive;
+        this.responseRelayed = false;
+    }
+
+    public void detachRequest() {
+        this.pooledConnection = null;
+        this.clientChannel = null;
+        this.requestId = null;
+        this.keepClientAlive = false;
+        this.responseRelayed = false;
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse response) {
-        responseRelayed = true;
+        PooledConnection conn = this.pooledConnection;
+        Channel client = this.clientChannel;
+        String reqId = this.requestId;
+        boolean keepClient = this.keepClientAlive;
 
-        if (!clientChannel.isActive()) {
+        if (conn == null || client == null) {
+            // Unsolicited data on an idle pooled socket -> poison and close it
             response.release();
             ctx.close();
             return;
         }
 
-        HttpHeaderRewriter.rewriteResponse(response, requestId, keepClientAlive);
+        this.responseRelayed = true;
+        boolean upstreamKeepAlive = HttpUtil.isKeepAlive(response);
 
-        var writeFuture = clientChannel.writeAndFlush(response);
-        if (!keepClientAlive) {
+        if (!client.isActive()) {
+            response.release();
+            // Response was fully read cleanly, so socket can still be reused if upstream allows keep-alive
+            conn.release(upstreamKeepAlive);
+            return;
+        }
+
+        HttpHeaderRewriter.rewriteResponse(response, reqId, keepClient);
+
+        var writeFuture = client.writeAndFlush(response);
+        if (!keepClient) {
             writeFuture.addListener(ChannelFutureListener.CLOSE);
         }
 
-        // Phase 2 closes upstream connection after response (pooling added in Phase 5)
-        ctx.close();
+        // Return healthy connection back to the EventLoop pool!
+        conn.release(upstreamKeepAlive);
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
-        if (!responseRelayed && clientChannel.isActive()) {
-            log.warn("Upstream closed prematurely before sending response [requestId={}]", requestId);
+        PooledConnection conn = this.pooledConnection;
+        Channel client = this.clientChannel;
+        String reqId = this.requestId;
+        boolean relayed = this.responseRelayed;
+
+        if (conn != null) {
+            conn.release(false);
+        }
+
+        if (!relayed && client != null && client.isActive()) {
+            log.warn("Upstream closed prematurely before sending response [requestId={}]", reqId);
             ErrorResponses.sendAndClose(
-                    clientChannel,
+                    client,
                     HttpResponseStatus.BAD_GATEWAY,
                     "upstream_premature_close",
                     "Upstream closed connection before sending a response",
-                    requestId
+                    reqId
             );
         }
     }
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        log.error("Upstream handler exception [requestId={}]", requestId, cause);
-        ctx.close();
-        if (!responseRelayed && clientChannel.isActive()) {
+        PooledConnection conn = this.pooledConnection;
+        Channel client = this.clientChannel;
+        String reqId = this.requestId;
+        boolean relayed = this.responseRelayed;
+
+        log.error("Upstream handler exception [requestId={}]", reqId, cause);
+        if (conn != null) {
+            conn.release(false);
+        } else {
+            ctx.close();
+        }
+
+        if (!relayed && client != null && client.isActive()) {
             ErrorResponses.sendAndClose(
-                    clientChannel,
+                    client,
                     HttpResponseStatus.BAD_GATEWAY,
                     "upstream_error",
                     "Upstream communication failure",
-                    requestId
+                    reqId
             );
         }
     }

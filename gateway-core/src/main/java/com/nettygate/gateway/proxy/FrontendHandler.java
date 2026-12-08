@@ -1,6 +1,9 @@
 package com.nettygate.gateway.proxy;
 
 import com.nettygate.common.model.UpstreamTarget;
+import com.nettygate.gateway.pool.PoolExhaustedException;
+import com.nettygate.gateway.pool.PooledConnection;
+import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.routing.ConfigHolder;
 import com.nettygate.gateway.routing.RouteMatch;
 import com.nettygate.gateway.routing.RouteTable;
@@ -9,6 +12,7 @@ import io.netty.channel.*;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.*;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,13 +25,13 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
 
     private static final Logger log = LoggerFactory.getLogger(FrontendHandler.class);
 
-    private final UpstreamConnector upstreamConnector;
+    private final UpstreamConnectionPool connectionPool;
     private final ConfigHolder configHolder;
-    private Channel activeUpstreamChannel;
+    private PooledConnection activeConnection;
 
-    public FrontendHandler(UpstreamConnector upstreamConnector, ConfigHolder configHolder) {
+    public FrontendHandler(UpstreamConnectionPool connectionPool, ConfigHolder configHolder) {
         super(false);
-        this.upstreamConnector = upstreamConnector;
+        this.connectionPool = connectionPool;
         this.configHolder = configHolder;
     }
 
@@ -50,7 +54,6 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         String requestId = HttpHeaderRewriter.rewriteRequest(request, clientIp, "http");
         ctx.channel().attr(RequestAttributes.REQUEST_ID).set(requestId);
 
-        // 1. Pin immutable RouteTable snapshot once for the entire request
         RouteTable table = configHolder.current();
         String hostHeader = request.headers().get(HttpHeaderNames.HOST);
         Optional<RouteMatch> matchOpt = table.match(hostHeader, request.uri());
@@ -84,47 +87,53 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
             return;
         }
 
-        // Phase 4 selects first target; Phase 6 introduces full load-balancing strategies
         UpstreamTarget target = targets.getFirst();
         InetSocketAddress upstreamAddress = new InetSocketAddress(target.host(), target.port());
         ctx.channel().attr(RequestAttributes.UPSTREAM_ADDR).set(target.host() + ":" + target.port());
-
-        // Apply rewritten URI (e.g. stripPrefix)
         request.setUri(match.rewrittenUri());
 
-        BackendHandler backendHandler = new BackendHandler(ctx.channel(), requestId, keepClientAlive);
-        ChannelFuture connectFuture = upstreamConnector.connect(ctx.channel().eventLoop(), upstreamAddress, backendHandler);
+        Future<PooledConnection> acquireFuture = connectionPool.acquire(ctx.channel().eventLoop(), upstreamAddress);
 
-        connectFuture.addListener((ChannelFuture future) -> {
+        acquireFuture.addListener((Future<PooledConnection> future) -> {
             if (!future.isSuccess()) {
                 ReferenceCountUtil.release(request);
                 Throwable cause = future.cause();
-                HttpResponseStatus status = (cause instanceof ConnectTimeoutException)
-                        ? HttpResponseStatus.GATEWAY_TIMEOUT
-                        : HttpResponseStatus.BAD_GATEWAY;
-                String code = (status == HttpResponseStatus.GATEWAY_TIMEOUT)
-                        ? "upstream_connect_timeout"
-                        : "upstream_connect_failed";
 
-                log.warn("Failed to connect to upstream {} [requestId={}]: {}",
+                HttpResponseStatus status;
+                String code;
+                if (cause instanceof PoolExhaustedException) {
+                    status = HttpResponseStatus.SERVICE_UNAVAILABLE;
+                    code = "upstream_pool_exhausted";
+                } else if (cause instanceof ConnectTimeoutException) {
+                    status = HttpResponseStatus.GATEWAY_TIMEOUT;
+                    code = "upstream_connect_timeout";
+                } else {
+                    status = HttpResponseStatus.BAD_GATEWAY;
+                    code = "upstream_connect_failed";
+                }
+
+                log.warn("Failed to acquire upstream connection to {} [requestId={}]: {}",
                         upstreamAddress, requestId, cause != null ? cause.getMessage() : "unknown");
                 ErrorResponses.sendAndClose(ctx.channel(), status, code, "Unable to reach upstream server", requestId);
                 return;
             }
 
-            Channel upstreamChannel = future.channel();
-            this.activeUpstreamChannel = upstreamChannel;
+            PooledConnection conn = future.getNow();
+            this.activeConnection = conn;
 
             if (!ctx.channel().isActive()) {
                 ReferenceCountUtil.release(request);
-                upstreamChannel.close();
+                // Socket has not sent anything yet, so it is clean and reusable
+                conn.release(true);
                 return;
             }
 
-            upstreamChannel.writeAndFlush(request).addListener((ChannelFuture writeFuture) -> {
+            conn.backendHandler().attachRequest(conn, ctx.channel(), requestId, keepClientAlive);
+
+            conn.channel().writeAndFlush(request).addListener((ChannelFuture writeFuture) -> {
                 if (!writeFuture.isSuccess()) {
                     log.warn("Failed writing request to upstream [requestId={}]", requestId, writeFuture.cause());
-                    upstreamChannel.close();
+                    conn.release(false);
                 }
             });
         });
@@ -132,8 +141,10 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
-        if (activeUpstreamChannel != null && activeUpstreamChannel.isActive()) {
-            activeUpstreamChannel.close();
+        if (activeConnection != null && activeConnection.isLeased()) {
+            // Client dropped mid-flight while response may still be arriving on the wire -> do not reuse dirty socket
+            activeConnection.release(false);
+            activeConnection = null;
         }
     }
 
