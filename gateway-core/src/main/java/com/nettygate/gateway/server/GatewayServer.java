@@ -1,0 +1,92 @@
+package com.nettygate.gateway.server;
+
+import com.nettygate.gateway.config.GatewayConfig;
+import com.nettygate.gateway.proxy.UpstreamConnector;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.channel.WriteBufferWaterMark;
+import io.netty.channel.*;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollServerSocketChannel;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.ServerSocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
+
+public class GatewayServer {
+
+    private static final Logger log = LoggerFactory.getLogger(GatewayServer.class);
+
+    private final GatewayConfig config;
+    private EventLoopGroup bossGroup;
+    private EventLoopGroup workerGroup;
+    private Channel serverChannel;
+
+    public GatewayServer(GatewayConfig config) {
+        this.config = config;
+    }
+
+    public int start() throws InterruptedException {
+        boolean useEpoll = Epoll.isAvailable();
+        int bossThreads = config.server().bossThreads();
+        int workerThreads = config.server().workerThreads();
+
+        bossGroup = useEpoll ? new EpollEventLoopGroup(bossThreads) : new NioEventLoopGroup(bossThreads);
+        workerGroup = useEpoll ? new EpollEventLoopGroup(workerThreads) : new NioEventLoopGroup(workerThreads);
+
+        Class<? extends ServerSocketChannel> serverChannelClass = useEpoll
+                ? EpollServerSocketChannel.class
+                : NioServerSocketChannel.class;
+
+        InetSocketAddress upstreamAddress = new InetSocketAddress(
+                config.upstream().host(),
+                config.upstream().port()
+        );
+        UpstreamConnector upstreamConnector = new UpstreamConnector(
+                config.server().connectTimeoutMs(),
+                config.server().maxRequestBytes()
+        );
+
+        ServerBootstrap bootstrap = new ServerBootstrap()
+                .group(bossGroup, workerGroup)
+                .channel(serverChannelClass)
+                .option(ChannelOption.SO_BACKLOG, 4096)
+                .option(ChannelOption.SO_REUSEADDR, true)
+                .childOption(ChannelOption.TCP_NODELAY, true)
+                .childOption(ChannelOption.SO_KEEPALIVE, true)
+                .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
+                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(32 * 1024, 64 * 1024))
+                .childHandler(new ServerChannelInitializer(
+                        upstreamConnector,
+                        upstreamAddress,
+                        config.server().maxRequestBytes()
+                ));
+
+        ChannelFuture bindFuture = bootstrap.bind(config.server().port()).sync();
+        serverChannel = bindFuture.channel();
+        int boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+
+        log.info("NettyGate started on port {} [transport={}, upstream={}]",
+                boundPort, useEpoll ? "epoll" : "nio", upstreamAddress);
+        return boundPort;
+    }
+
+    public void stop() {
+        log.info("Shutting down NettyGate...");
+        if (serverChannel != null) {
+            serverChannel.close().syncUninterruptibly();
+        }
+        if (workerGroup != null) {
+            workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        if (bossGroup != null) {
+            bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        log.info("NettyGate stopped cleanly.");
+    }
+}
