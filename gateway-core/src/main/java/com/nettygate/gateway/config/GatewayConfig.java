@@ -13,12 +13,24 @@ public record GatewayConfig(
 ) {
     public record ServerConfig(
             int port,
+            int managementPort,
             int bossThreads,
             int workerThreads,
             int maxRequestBytes,
-            int connectTimeoutMs
-    ) {}
-
+            int connectTimeoutMs,
+            boolean accessLogEnabled
+    ) {
+        public ServerConfig(
+                int port,
+                int managementPort,
+                int bossThreads,
+                int workerThreads,
+                int maxRequestBytes
+        ) {
+            this(port, managementPort, bossThreads, workerThreads, maxRequestBytes, 5000, false);
+        }
+    }
+    
     public record UpstreamConfig(
             String host,
             int port
@@ -46,16 +58,22 @@ public record GatewayConfig(
 
     private static GatewayConfig applyEnvOverrides(GatewayConfig cfg) {
         int port = envInt("GATEWAY_PORT", cfg.server().port());
+        int mgmtPort = envInt("MANAGEMENT_PORT", cfg.server().managementPort());
+        boolean accessLog = Boolean.parseBoolean(
+                System.getenv().getOrDefault("ACCESS_LOG_ENABLED", String.valueOf(cfg.server().accessLogEnabled()))
+        );
         String upstreamHost = System.getenv().getOrDefault("UPSTREAM_HOST", cfg.upstream().host());
         int upstreamPort = envInt("UPSTREAM_PORT", cfg.upstream().port());
 
         return new GatewayConfig(
                 new ServerConfig(
                         port,
+                        mgmtPort,
                         cfg.server().bossThreads(),
                         cfg.server().workerThreads(),
                         cfg.server().maxRequestBytes(),
-                        cfg.server().connectTimeoutMs()
+                        cfg.server().connectTimeoutMs(),
+                        accessLog
                 ),
                 new UpstreamConfig(upstreamHost, upstreamPort)
         );

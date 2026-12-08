@@ -1,6 +1,8 @@
 package com.nettygate.gateway.server;
 
 import com.nettygate.gateway.config.GatewayConfig;
+import com.nettygate.gateway.management.ManagementServer;
+import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.proxy.UpstreamConnector;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -26,6 +28,8 @@ public class GatewayServer {
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
+    private final MetricsRegistry metricsRegistry = new MetricsRegistry();
+    private ManagementServer managementServer;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
@@ -38,6 +42,9 @@ public class GatewayServer {
 
         bossGroup = useEpoll ? new EpollEventLoopGroup(bossThreads) : new NioEventLoopGroup(bossThreads);
         workerGroup = useEpoll ? new EpollEventLoopGroup(workerThreads) : new NioEventLoopGroup(workerThreads);
+
+        managementServer = new ManagementServer(config.server().managementPort(), metricsRegistry);
+        managementServer.start();
 
         Class<? extends ServerSocketChannel> serverChannelClass = useEpoll
                 ? EpollServerSocketChannel.class
@@ -64,8 +71,11 @@ public class GatewayServer {
                 .childHandler(new ServerChannelInitializer(
                         upstreamConnector,
                         upstreamAddress,
-                        config.server().maxRequestBytes()
+                        config.server().maxRequestBytes(),
+                        metricsRegistry,
+                        config.server().accessLogEnabled() // or config.accessLogEnabled() depending on GatewayConfig
                 ));
+
 
         ChannelFuture bindFuture = bootstrap.bind(config.server().port()).sync();
         serverChannel = bindFuture.channel();
@@ -78,6 +88,9 @@ public class GatewayServer {
 
     public void stop() {
         log.info("Shutting down NettyGate...");
+        if (managementServer != null) {
+            managementServer.setReady(false);
+        }
         if (serverChannel != null) {
             serverChannel.close().syncUninterruptibly();
         }
@@ -86,6 +99,9 @@ public class GatewayServer {
         }
         if (bossGroup != null) {
             bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        if (managementServer != null) {
+            managementServer.stop();
         }
         log.info("NettyGate stopped cleanly.");
     }

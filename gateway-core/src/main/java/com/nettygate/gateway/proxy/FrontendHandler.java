@@ -1,5 +1,6 @@
 package com.nettygate.gateway.proxy;
 
+import com.nettygate.gateway.util.RequestAttributes;
 import io.netty.channel.*;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.*;
@@ -44,6 +45,8 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         boolean keepClientAlive = HttpUtil.isKeepAlive(request);
         String clientIp = extractClientIp(ctx.channel().remoteAddress());
         String requestId = HttpHeaderRewriter.rewriteRequest(request, clientIp, "http");
+        ctx.channel().attr(RequestAttributes.REQUEST_ID).set(requestId);
+        ctx.channel().attr(RequestAttributes.UPSTREAM_ADDR).set(upstreamAddress.getHostString() + ":" + upstreamAddress.getPort());
 
         // 2. Dial upstream on the same EventLoop thread
         BackendHandler backendHandler = new BackendHandler(ctx.channel(), requestId, keepClientAlive);
