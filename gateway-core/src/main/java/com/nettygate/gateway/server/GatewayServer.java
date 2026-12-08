@@ -4,6 +4,7 @@ import com.nettygate.gateway.config.GatewayConfig;
 import com.nettygate.gateway.management.ManagementServer;
 import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.proxy.UpstreamConnector;
+import com.nettygate.gateway.routing.ConfigHolder;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.WriteBufferWaterMark;
@@ -25,17 +26,26 @@ public class GatewayServer {
     private static final Logger log = LoggerFactory.getLogger(GatewayServer.class);
 
     private final GatewayConfig config;
+    private final MetricsRegistry metricsRegistry = new MetricsRegistry();
+    private final ConfigHolder configHolder;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
-    private final MetricsRegistry metricsRegistry = new MetricsRegistry();
     private ManagementServer managementServer;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
+        this.configHolder = new ConfigHolder(config.toInitialSnapshot());
     }
 
     public int start() throws InterruptedException {
+        managementServer = new ManagementServer(
+                config.server().managementPort(),
+                metricsRegistry,
+                configHolder
+        );
+        managementServer.start();
+
         boolean useEpoll = Epoll.isAvailable();
         int bossThreads = config.server().bossThreads();
         int workerThreads = config.server().workerThreads();
@@ -43,17 +53,10 @@ public class GatewayServer {
         bossGroup = useEpoll ? new EpollEventLoopGroup(bossThreads) : new NioEventLoopGroup(bossThreads);
         workerGroup = useEpoll ? new EpollEventLoopGroup(workerThreads) : new NioEventLoopGroup(workerThreads);
 
-        managementServer = new ManagementServer(config.server().managementPort(), metricsRegistry);
-        managementServer.start();
-
         Class<? extends ServerSocketChannel> serverChannelClass = useEpoll
                 ? EpollServerSocketChannel.class
                 : NioServerSocketChannel.class;
 
-        InetSocketAddress upstreamAddress = new InetSocketAddress(
-                config.upstream().host(),
-                config.upstream().port()
-        );
         UpstreamConnector upstreamConnector = new UpstreamConnector(
                 config.server().connectTimeoutMs(),
                 config.server().maxRequestBytes()
@@ -70,20 +73,26 @@ public class GatewayServer {
                 .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(32 * 1024, 64 * 1024))
                 .childHandler(new ServerChannelInitializer(
                         upstreamConnector,
-                        upstreamAddress,
+                        configHolder,
                         config.server().maxRequestBytes(),
                         metricsRegistry,
-                        config.server().accessLogEnabled() // or config.accessLogEnabled() depending on GatewayConfig
+                        config.server().accessLogEnabled()
                 ));
-
 
         ChannelFuture bindFuture = bootstrap.bind(config.server().port()).sync();
         serverChannel = bindFuture.channel();
         int boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
 
-        log.info("NettyGate started on port {} [transport={}, upstream={}]",
-                boundPort, useEpoll ? "epoll" : "nio", upstreamAddress);
+        log.info("NettyGate started on port {} [transport={}, routes={}, configVersion={}]",
+                boundPort,
+                useEpoll ? "epoll" : "nio",
+                config.routes().size(),
+                configHolder.current().version());
         return boundPort;
+    }
+
+    public ConfigHolder configHolder() {
+        return configHolder;
     }
 
     public void stop() {

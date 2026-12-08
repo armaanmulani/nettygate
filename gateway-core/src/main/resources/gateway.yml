@@ -7,6 +7,36 @@ server:
   connectTimeoutMs: 2000
   accessLogEnabled: true
 
-upstream:
-  host: "127.0.0.1"
-  port: 9001
+upstreamGroups:
+  core-backends:
+    loadBalancerAlgorithm: ROUND_ROBIN
+    targets:
+      - id: backend-1
+        host: "127.0.0.1"
+        port: 9001
+        weight: 1
+      - id: backend-2
+        host: "127.0.0.1"
+        port: 9002
+        weight: 1
+  canary-backend:
+    loadBalancerAlgorithm: ROUND_ROBIN
+    targets:
+      - id: backend-3
+        host: "127.0.0.1"
+        port: 9003
+        weight: 1
+
+routes:
+  - id: canary-route
+    host: ""
+    pathPrefix: "/canary"
+    upstreamGroupName: canary-backend
+    stripPrefix: true
+    timeoutMs: 3000
+  - id: default-route
+    host: ""
+    pathPrefix: "/"
+    upstreamGroupName: core-backends
+    stripPrefix: false
+    timeoutMs: 3000

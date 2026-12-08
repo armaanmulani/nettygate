@@ -1,5 +1,8 @@
 package com.nettygate.gateway.integration;
 
+import com.nettygate.common.model.Route;
+import com.nettygate.common.model.UpstreamGroup;
+import com.nettygate.common.model.UpstreamTarget;
 import com.nettygate.gateway.config.GatewayConfig;
 import com.nettygate.gateway.server.GatewayServer;
 import com.sun.net.httpserver.HttpServer;
@@ -16,6 +19,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,17 +61,20 @@ class ProxyIntegrationTest {
         mockUpstream.start();
 
         int upstreamPort = mockUpstream.getAddress().getPort();
+        UpstreamGroup defaultGroup = new UpstreamGroup(
+                "default-group",
+                "ROUND_ROBIN",
+                List.of(new UpstreamTarget("t1", "127.0.0.1", upstreamPort, 1))
+        );
+        List<Route> routes = List.of(
+                new Route("ping-route", "", "/ping", "default-group", false, 2000, null, null),
+                new Route("echo-route", "", "/echo", "default-group", false, 2000, null, null)
+        );
+
         GatewayConfig config = new GatewayConfig(
-                new GatewayConfig.ServerConfig(
-                        0,           // port (ephemeral)
-                        0,           // managementPort (ephemeral)
-                        1,           // bossThreads
-                        2,           // workerThreads
-                        1024 * 1024, // maxRequestBytes
-                        1000,        // connectTimeoutMs
-                        false        // accessLogEnabled
-                ),
-                new GatewayConfig.UpstreamConfig("127.0.0.1", upstreamPort)
+                new GatewayConfig.ServerConfig(0, 0, 1, 2, 1024 * 1024, 1000, false),
+                Map.of("default-group", defaultGroup),
+                routes
         );
         gatewayServer = new GatewayServer(config);
         gatewayPort = gatewayServer.start();
@@ -103,6 +111,18 @@ class ProxyIntegrationTest {
 
         assertThat(postResp.statusCode()).isEqualTo(200);
         assertThat(postResp.body()).isEqualTo("netty-payload");
+    }
+
+    @Test
+    void returns404WhenNoRouteMatches() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> resp = client.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gatewayPort + "/unknown")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        assertThat(resp.statusCode()).isEqualTo(404);
+        assertThat(resp.body()).contains("route_not_found");
     }
 
     @Test

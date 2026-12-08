@@ -1,5 +1,9 @@
 package com.nettygate.gateway.proxy;
 
+import com.nettygate.common.model.UpstreamTarget;
+import com.nettygate.gateway.routing.ConfigHolder;
+import com.nettygate.gateway.routing.RouteMatch;
+import com.nettygate.gateway.routing.RouteTable;
 import com.nettygate.gateway.util.RequestAttributes;
 import io.netty.channel.*;
 import io.netty.handler.codec.TooLongFrameException;
@@ -8,28 +12,27 @@ import io.netty.util.ReferenceCountUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.List;
+import java.util.Optional;
 
 public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
 
     private static final Logger log = LoggerFactory.getLogger(FrontendHandler.class);
 
     private final UpstreamConnector upstreamConnector;
-    private final InetSocketAddress upstreamAddress;
+    private final ConfigHolder configHolder;
     private Channel activeUpstreamChannel;
 
-    public FrontendHandler(UpstreamConnector upstreamConnector, InetSocketAddress upstreamAddress) {
-        // autoRelease = false so we can safely forward the retained request to the upstream channel
+    public FrontendHandler(UpstreamConnector upstreamConnector, ConfigHolder configHolder) {
         super(false);
         this.upstreamConnector = upstreamConnector;
-        this.upstreamAddress = upstreamAddress;
+        this.configHolder = configHolder;
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) {
-        // 1. Validate HTTP decoder result
         if (request.decoderResult().isFailure()) {
             ReferenceCountUtil.release(request);
             ErrorResponses.sendAndClose(
@@ -46,9 +49,49 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         String clientIp = extractClientIp(ctx.channel().remoteAddress());
         String requestId = HttpHeaderRewriter.rewriteRequest(request, clientIp, "http");
         ctx.channel().attr(RequestAttributes.REQUEST_ID).set(requestId);
-        ctx.channel().attr(RequestAttributes.UPSTREAM_ADDR).set(upstreamAddress.getHostString() + ":" + upstreamAddress.getPort());
 
-        // 2. Dial upstream on the same EventLoop thread
+        // 1. Pin immutable RouteTable snapshot once for the entire request
+        RouteTable table = configHolder.current();
+        String hostHeader = request.headers().get(HttpHeaderNames.HOST);
+        Optional<RouteMatch> matchOpt = table.match(hostHeader, request.uri());
+
+        if (matchOpt.isEmpty()) {
+            ReferenceCountUtil.release(request);
+            ctx.channel().attr(RequestAttributes.ROUTE_ID).set("unmatched");
+            ErrorResponses.sendAndClose(
+                    ctx.channel(),
+                    HttpResponseStatus.NOT_FOUND,
+                    "route_not_found",
+                    "No route matched host and path",
+                    requestId
+            );
+            return;
+        }
+
+        RouteMatch match = matchOpt.get();
+        ctx.channel().attr(RequestAttributes.ROUTE_ID).set(match.route().id());
+
+        List<UpstreamTarget> targets = match.upstreamGroup().targets();
+        if (targets.isEmpty()) {
+            ReferenceCountUtil.release(request);
+            ErrorResponses.sendAndClose(
+                    ctx.channel(),
+                    HttpResponseStatus.SERVICE_UNAVAILABLE,
+                    "no_upstream_targets",
+                    "Upstream group has no configured targets",
+                    requestId
+            );
+            return;
+        }
+
+        // Phase 4 selects first target; Phase 6 introduces full load-balancing strategies
+        UpstreamTarget target = targets.getFirst();
+        InetSocketAddress upstreamAddress = new InetSocketAddress(target.host(), target.port());
+        ctx.channel().attr(RequestAttributes.UPSTREAM_ADDR).set(target.host() + ":" + target.port());
+
+        // Apply rewritten URI (e.g. stripPrefix)
+        request.setUri(match.rewrittenUri());
+
         BackendHandler backendHandler = new BackendHandler(ctx.channel(), requestId, keepClientAlive);
         ChannelFuture connectFuture = upstreamConnector.connect(ctx.channel().eventLoop(), upstreamAddress, backendHandler);
 
@@ -72,7 +115,6 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
             Channel upstreamChannel = future.channel();
             this.activeUpstreamChannel = upstreamChannel;
 
-            // Client disconnected while upstream connect was in flight
             if (!ctx.channel().isActive()) {
                 ReferenceCountUtil.release(request);
                 upstreamChannel.close();
