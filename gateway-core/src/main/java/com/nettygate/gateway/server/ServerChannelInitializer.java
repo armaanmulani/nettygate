@@ -2,8 +2,8 @@ package com.nettygate.gateway.server;
 
 import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.metrics.RequestMetricsHandler;
+import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.proxy.FrontendHandler;
-import com.nettygate.gateway.proxy.UpstreamConnector;
 import com.nettygate.gateway.routing.ConfigHolder;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
@@ -14,20 +14,20 @@ import io.netty.handler.codec.http.HttpServerExpectContinueHandler;
 
 public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> {
 
-    private final UpstreamConnector upstreamConnector;
+    private final UpstreamConnectionPool connectionPool;
     private final ConfigHolder configHolder;
     private final int maxRequestBytes;
     private final MetricsRegistry metricsRegistry;
     private final boolean accessLogEnabled;
 
     public ServerChannelInitializer(
-            UpstreamConnector upstreamConnector,
+            UpstreamConnectionPool connectionPool,
             ConfigHolder configHolder,
             int maxRequestBytes,
             MetricsRegistry metricsRegistry,
             boolean accessLogEnabled
     ) {
-        this.upstreamConnector = upstreamConnector;
+        this.connectionPool = connectionPool;
         this.configHolder = configHolder;
         this.maxRequestBytes = maxRequestBytes;
         this.metricsRegistry = metricsRegistry;
@@ -41,6 +41,6 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
         p.addLast("expectContinue", new HttpServerExpectContinueHandler());
         p.addLast("aggregator", new HttpObjectAggregator(maxRequestBytes));
         p.addLast("metrics", new RequestMetricsHandler(metricsRegistry, accessLogEnabled));
-        p.addLast("frontendHandler", new FrontendHandler(upstreamConnector, configHolder));
+        p.addLast("frontendHandler", new FrontendHandler(connectionPool, configHolder));
     }
 }

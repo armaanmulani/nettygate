@@ -19,6 +19,9 @@ public class MetricsRegistry {
     private final PrometheusMeterRegistry registry;
     private final LongAdder activeConnections = new LongAdder();
     private final LongAdder inFlightRequests = new LongAdder();
+    private final Counter poolHits;
+    private final Counter poolMisses;
+    private final Counter poolRejected;
 
     public MetricsRegistry() {
         this.registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
@@ -32,7 +35,20 @@ public class MetricsRegistry {
 
         registry.gauge("gateway_active_connections", activeConnections, LongAdder::sum);
         registry.gauge("gateway_inflight_requests", inFlightRequests, LongAdder::sum);
+        this.poolHits = Counter.builder("gateway_pool_hits_total")
+                .description("Upstream connection pool reuse hits")
+                .register(registry);
+        this.poolMisses = Counter.builder("gateway_pool_misses_total")
+                .description("Upstream connection pool new socket dials")
+                .register(registry);
+        this.poolRejected = Counter.builder("gateway_pool_rejected_total")
+                .description("Upstream connection pool exhausted rejections")
+                .register(registry);
     }
+
+    public void recordPoolHit() { poolHits.increment(); }
+    public void recordPoolMiss() { poolMisses.increment(); }
+    public void recordPoolRejected() { poolRejected.increment(); }
 
     public void connectionOpened() {
         activeConnections.increment();

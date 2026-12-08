@@ -64,7 +64,7 @@ public final class HttpHeaderRewriter {
         }
 
         // Phase 2 closes upstream after each response (connection pooling comes in Phase 5)
-        headers.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+        headers.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
         return requestId;
     }
 

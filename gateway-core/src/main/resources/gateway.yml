@@ -7,6 +7,12 @@ server:
   connectTimeoutMs: 2000
   accessLogEnabled: true
 
+pool:
+  maxConnectionsPerEventLoop: 32
+  maxPendingAcquires: 128
+  maxIdleMs: 15000
+  acquireTimeoutMs: 1000
+
 upstreamGroups:
   core-backends:
     loadBalancerAlgorithm: ROUND_ROBIN

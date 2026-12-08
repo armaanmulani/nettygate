@@ -1,0 +1,9 @@
+# HELP gateway_pool_hits_total Upstream connection pool reuse hits
+# TYPE gateway_pool_hits_total counter
+gateway_pool_hits_total 34641.0
+# HELP gateway_pool_misses_total Upstream connection pool new socket dials
+# TYPE gateway_pool_misses_total counter
+gateway_pool_misses_total 361.0
+# HELP gateway_pool_rejected_total Upstream connection pool exhausted rejections
+# TYPE gateway_pool_rejected_total counter
+gateway_pool_rejected_total 0.0

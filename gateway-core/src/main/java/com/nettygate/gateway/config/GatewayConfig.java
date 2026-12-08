@@ -15,6 +15,7 @@ import java.util.Map;
 
 public record GatewayConfig(
         ServerConfig server,
+        PoolConfig pool,
         Map<String, UpstreamGroup> upstreamGroups,
         List<Route> routes
 ) {
@@ -27,6 +28,17 @@ public record GatewayConfig(
             int connectTimeoutMs,
             boolean accessLogEnabled
     ) {}
+
+    public record PoolConfig(
+            int maxConnectionsPerEventLoop,
+            int maxPendingAcquires,
+            long maxIdleMs,
+            long acquireTimeoutMs
+    ) {
+        public static PoolConfig defaults() {
+            return new PoolConfig(32, 128, 15_000L, 1_000L);
+        }
+    }
 
     public ConfigSnapshot toInitialSnapshot() {
         return new ConfigSnapshot(
@@ -63,6 +75,7 @@ public record GatewayConfig(
         boolean accessLog = Boolean.parseBoolean(
                 System.getenv().getOrDefault("ACCESS_LOG_ENABLED", String.valueOf(cfg.server().accessLogEnabled()))
         );
+        PoolConfig poolCfg = cfg.pool() != null ? cfg.pool() : PoolConfig.defaults();
 
         return new GatewayConfig(
                 new ServerConfig(
@@ -74,6 +87,7 @@ public record GatewayConfig(
                         cfg.server().connectTimeoutMs(),
                         accessLog
                 ),
+                poolCfg,
                 cfg.upstreamGroups(),
                 cfg.routes()
         );
