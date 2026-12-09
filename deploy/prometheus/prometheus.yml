@@ -4,7 +4,7 @@ global:
 scrape_configs:
   - job_name: 'nettygate'
     static_configs:
-      - targets: ['host.docker.internal:8081']
+      - targets: ['host.docker.internal:8081', 'gateway-core:8081']
 
   - job_name: 'test-backends'
     metrics_path: '/actuator/prometheus'
