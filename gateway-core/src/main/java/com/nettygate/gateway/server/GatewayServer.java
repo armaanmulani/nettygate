@@ -4,6 +4,7 @@ import com.nettygate.gateway.config.GatewayConfig;
 import com.nettygate.gateway.management.ManagementServer;
 import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.pool.UpstreamConnectionPool;
+import com.nettygate.gateway.ratelimit.RateLimitManager;
 import com.nettygate.gateway.routing.ConfigHolder;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -33,6 +34,7 @@ public class GatewayServer {
     private Channel serverChannel;
     private ManagementServer managementServer;
     private UpstreamConnectionPool connectionPool;
+    private RateLimitManager rateLimitManager;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
@@ -49,6 +51,8 @@ public class GatewayServer {
                 configHolder
         );
         managementServer.start();
+
+        rateLimitManager = new RateLimitManager(config.redisOrDefault());
 
         boolean useEpoll = Epoll.isAvailable();
         int bossThreads = config.server().bossThreads();
@@ -81,6 +85,7 @@ public class GatewayServer {
                         connectionPool,
                         configHolder,
                         config.resilienceOrDefault(),
+                        rateLimitManager,
                         config.server().maxRequestBytes(),
                         metricsRegistry,
                         config.server().accessLogEnabled()
@@ -113,6 +118,9 @@ public class GatewayServer {
         }
         if (connectionPool != null) {
             connectionPool.closeAll();
+        }
+        if (rateLimitManager != null) {
+            rateLimitManager.close();
         }
         if (workerGroup != null) {
             workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();

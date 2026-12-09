@@ -59,3 +59,21 @@ routes:
     upstreamGroupName: core-backends
     stripPrefix: false
     timeoutMs: 3000
+  - id: rate-limited-route
+    host: ""
+    pathPrefix: "/limited"
+    upstreamGroupName: core-backends
+    stripPrefix: true
+    timeoutMs: 3000
+    rateLimit:
+      mode: "REDIS"
+      requestsPerSecond: 50
+      burstCapacity: 50
+      keyType: "CLIENT_IP"
+      failOpen: true
+
+redis:
+  enabled: true
+  host: "127.0.0.1"
+  port: 6379
+  commandTimeoutMs: 50

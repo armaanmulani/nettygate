@@ -1,0 +1,4 @@
+# HELP gateway_ratelimit_requests_total Total requests evaluated by the rate limiter
+# TYPE gateway_ratelimit_requests_total counter
+gateway_ratelimit_requests_total{result="allowed",route="rate-limited-route"} 500.0
+gateway_ratelimit_requests_total{result="rejected",route="rate-limited-route"} 1500.0

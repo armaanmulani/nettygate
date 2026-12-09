@@ -19,6 +19,7 @@ public record GatewayConfig(
         ServerConfig server,
         PoolConfig pool,
         ResilienceConfig resilience,
+        RedisConfig redis,
         Map<String, UpstreamGroup> upstreamGroups,
         List<Route> routes
 ) {
@@ -29,7 +30,21 @@ public record GatewayConfig(
             Map<String, UpstreamGroup> upstreamGroups,
             List<Route> routes
     ) {
-        this(server, pool, ResilienceConfig.defaults(), upstreamGroups, routes);
+        this(server, pool, ResilienceConfig.defaults(), RedisConfig.defaults(), upstreamGroups, routes);
+    }
+
+    public GatewayConfig(
+            ServerConfig server,
+            PoolConfig pool,
+            ResilienceConfig resilience,
+            Map<String, UpstreamGroup> upstreams,
+            List<Route> routes
+    ) {
+        this(server, pool, resilience, RedisConfig.defaults(), upstreams, routes);
+    }
+
+    public RedisConfig redisOrDefault() {
+        return redis != null ? redis : RedisConfig.defaults();
     }
 
     public record ServerConfig(
@@ -122,6 +137,16 @@ public record GatewayConfig(
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to load gateway configuration", e);
+        }
+    }
+    public record RedisConfig(
+            boolean enabled,
+            String host,
+            int port,
+            long commandTimeoutMs
+    ) {
+        public static RedisConfig defaults() {
+            return new RedisConfig(true, "127.0.0.1", 6379, 50L);
         }
     }
 }
