@@ -14,6 +14,8 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
+import static org.apache.kafka.common.utils.Sanitizer.sanitize;
+
 public class MetricsRegistry {
 
     private final PrometheusMeterRegistry registry;
@@ -61,6 +63,31 @@ public class MetricsRegistry {
     public void requestStarted() {
         inFlightRequests.increment();
     }
+
+    public void recordRetry(String routeId) {
+        Counter.builder("gateway_retries_total")
+                .description("Total upstream retry attempts")
+                .tag("route", sanitize(routeId))
+                .register(registry)
+                .increment();
+    }
+
+    public void recordTimeout(String routeId) {
+        Counter.builder("gateway_timeouts_total")
+                .description("Total upstream request timeouts")
+                .tag("route", sanitize(routeId))
+                .register(registry)
+                .increment();
+    }
+
+    public void recordCircuitBreakerRejection(String clusterName) {
+        Counter.builder("gateway_circuit_breaker_rejections_total")
+                .description("Total requests rejected by an open circuit breaker")
+                .tag("cluster", sanitize(clusterName))
+                .register(registry)
+                .increment();
+    }
+
 
     public void requestCompleted(String route, int statusCode, long durationNanos) {
         inFlightRequests.decrement();

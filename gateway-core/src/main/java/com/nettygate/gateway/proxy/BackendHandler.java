@@ -2,12 +2,10 @@ package com.nettygate.gateway.proxy;
 
 import com.nettygate.gateway.lb.TargetStats;
 import com.nettygate.gateway.pool.PooledConnection;
-import io.netty.channel.Channel;
-import io.netty.channel.ChannelFutureListener;
+import com.nettygate.gateway.resilience.UpstreamAttemptListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.FullHttpResponse;
-import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,10 +16,8 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
 
     private PooledConnection pooledConnection;
     private TargetStats targetStats;
-    private Channel clientChannel;
+    private UpstreamAttemptListener listener;
     private String requestId;
-    private boolean keepClientAlive;
-    private boolean responseRelayed;
     private boolean statsRecorded;
 
     public BackendHandler() {
@@ -31,26 +27,21 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
     public void attachRequest(
             PooledConnection conn,
             TargetStats targetStats,
-            Channel clientChannel,
-            String requestId,
-            boolean keepClientAlive
+            UpstreamAttemptListener listener,
+            String requestId
     ) {
         this.pooledConnection = conn;
         this.targetStats = targetStats;
-        this.clientChannel = clientChannel;
+        this.listener = listener;
         this.requestId = requestId;
-        this.keepClientAlive = keepClientAlive;
-        this.responseRelayed = false;
         this.statsRecorded = false;
     }
 
     public void detachRequest() {
         this.pooledConnection = null;
         this.targetStats = null;
-        this.clientChannel = null;
+        this.listener = null;
         this.requestId = null;
-        this.keepClientAlive = false;
-        this.responseRelayed = false;
         this.statsRecorded = false;
     }
 
@@ -58,45 +49,29 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse response) {
         PooledConnection conn = this.pooledConnection;
         TargetStats stats = this.targetStats;
-        Channel client = this.clientChannel;
-        String reqId = this.requestId;
-        boolean keepClient = this.keepClientAlive;
+        UpstreamAttemptListener activeListener = this.listener;
 
-        if (conn == null || client == null) {
+        if (conn == null || activeListener == null) {
             response.release();
             ctx.close();
             return;
         }
 
-        this.responseRelayed = true;
         int statusCode = response.status().code();
         recordOutcome(stats, statusCode < 500);
 
         boolean upstreamKeepAlive = HttpUtil.isKeepAlive(response);
-
-        if (!client.isActive()) {
-            response.release();
-            conn.release(upstreamKeepAlive);
-            return;
-        }
-
-        HttpHeaderRewriter.rewriteResponse(response, reqId, keepClient);
-
-        var writeFuture = client.writeAndFlush(response);
-        if (!keepClient) {
-            writeFuture.addListener(ChannelFutureListener.CLOSE);
-        }
-
         conn.release(upstreamKeepAlive);
+
+        activeListener.onUpstreamResponse(response, upstreamKeepAlive);
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
         PooledConnection conn = this.pooledConnection;
         TargetStats stats = this.targetStats;
-        Channel client = this.clientChannel;
+        UpstreamAttemptListener activeListener = this.listener;
         String reqId = this.requestId;
-        boolean relayed = this.responseRelayed;
 
         recordOutcome(stats, false);
 
@@ -104,14 +79,11 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
             conn.release(false);
         }
 
-        if (!relayed && client != null && client.isActive()) {
+        if (activeListener != null) {
             log.warn("Upstream closed prematurely before sending response [requestId={}]", reqId);
-            ErrorResponses.sendAndClose(
-                    client,
-                    HttpResponseStatus.BAD_GATEWAY,
+            activeListener.onUpstreamFailure(
                     "upstream_premature_close",
-                    "Upstream closed connection before sending a response",
-                    reqId
+                    "Upstream closed connection before sending a response"
             );
         }
     }
@@ -120,9 +92,8 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         PooledConnection conn = this.pooledConnection;
         TargetStats stats = this.targetStats;
-        Channel client = this.clientChannel;
+        UpstreamAttemptListener activeListener = this.listener;
         String reqId = this.requestId;
-        boolean relayed = this.responseRelayed;
 
         recordOutcome(stats, false);
 
@@ -133,13 +104,10 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
             ctx.close();
         }
 
-        if (!relayed && client != null && client.isActive()) {
-            ErrorResponses.sendAndClose(
-                    client,
-                    HttpResponseStatus.BAD_GATEWAY,
+        if (activeListener != null) {
+            activeListener.onUpstreamFailure(
                     "upstream_error",
-                    "Upstream communication failure",
-                    reqId
+                    "Upstream communication failure"
             );
         }
     }

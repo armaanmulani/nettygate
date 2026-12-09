@@ -3,13 +3,14 @@ package com.nettygate.gateway.routing;
 import com.nettygate.common.model.ConfigSnapshot;
 import com.nettygate.common.model.Route;
 import com.nettygate.common.model.UpstreamGroup;
+import com.nettygate.gateway.config.GatewayConfig.ResilienceConfig;
 import com.nettygate.gateway.lb.UpstreamCluster;
 
 import java.util.*;
 
 /**
  * Immutable routing table built from a ConfigSnapshot.
- * Holds pre-built UpstreamClusters so all routes sharing a group share LB and outlier state.
+ * Holds pre-built UpstreamClusters so all routes sharing a group share LB, circuit breaker, and outlier state.
  */
 public final class RouteTable {
 
@@ -35,14 +36,21 @@ public final class RouteTable {
     }
 
     public static RouteTable fromSnapshot(ConfigSnapshot snapshot) {
+        return fromSnapshot(snapshot, ResilienceConfig.defaults());
+    }
+
+    public static RouteTable fromSnapshot(ConfigSnapshot snapshot, ResilienceConfig resilienceConfig) {
+        ResilienceConfig effectiveResilience = resilienceConfig != null
+                ? resilienceConfig
+                : ResilienceConfig.defaults();
+
         Map<String, UpstreamGroup> groups = snapshot.upstreamGroups() != null
                 ? snapshot.upstreamGroups()
                 : Map.of();
 
-        // Build one UpstreamCluster per UpstreamGroup once per snapshot
         Map<String, UpstreamCluster> builtClusters = new LinkedHashMap<>();
         for (Map.Entry<String, UpstreamGroup> entry : groups.entrySet()) {
-            builtClusters.put(entry.getKey(), new UpstreamCluster(entry.getValue()));
+            builtClusters.put(entry.getKey(), new UpstreamCluster(entry.getValue(), effectiveResilience));
         }
 
         List<CompiledRoute> routes = snapshot.routes().stream()
@@ -57,7 +65,6 @@ public final class RouteTable {
                     String normPrefix = PathNormalizer.normalizePrefix(r.pathPrefix());
                     return new CompiledRoute(r, normHost, normPrefix, cluster);
                 })
-                // Specific host before wildcard; longest pathPrefix first
                 .sorted(Comparator
                         .comparing((CompiledRoute cr) -> cr.normalizedHost().isEmpty())
                         .thenComparing(

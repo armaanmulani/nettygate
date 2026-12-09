@@ -36,7 +36,10 @@ public class GatewayServer {
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
-        this.configHolder = new ConfigHolder(config.toInitialSnapshot());
+        this.configHolder = new ConfigHolder(
+                config.toInitialSnapshot(),
+                config.resilienceOrDefault()
+        );
     }
 
     public int start() throws InterruptedException {
@@ -59,7 +62,7 @@ public class GatewayServer {
                 : NioServerSocketChannel.class;
 
         connectionPool = new UpstreamConnectionPool(
-                config.pool(),
+                config.poolOrDefault(),
                 config.server().connectTimeoutMs(),
                 config.server().maxRequestBytes(),
                 metricsRegistry
@@ -77,6 +80,7 @@ public class GatewayServer {
                 .childHandler(new ServerChannelInitializer(
                         connectionPool,
                         configHolder,
+                        config.resilienceOrDefault(),
                         config.server().maxRequestBytes(),
                         metricsRegistry,
                         config.server().accessLogEnabled()
@@ -91,7 +95,7 @@ public class GatewayServer {
                 useEpoll ? "epoll" : "nio",
                 config.routes().size(),
                 configHolder.current().version(),
-                config.pool().maxConnectionsPerEventLoop());
+                config.poolOrDefault().maxConnectionsPerEventLoop());
         return boundPort;
     }
 

@@ -13,6 +13,19 @@ pool:
   maxIdleMs: 15000
   acquireTimeoutMs: 1000
 
+resilience:
+  defaultTimeoutMs: 3000
+  maxRetries: 2
+  baseBackoffMs: 25
+  maxBackoffMs: 250
+  retryBudgetPercent: 0.20
+  circuitBreaker:
+    slidingWindowSize: 20
+    minimumCalls: 10
+    failureRateThreshold: 0.50
+    openDurationMs: 10000
+    permittedHalfOpenCalls: 3
+
 upstreamGroups:
   core-backends:
     loadBalancerAlgorithm: WEIGHTED_ROUND_ROBIN
