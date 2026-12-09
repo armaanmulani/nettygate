@@ -1,0 +1,4 @@
+# HELP gateway_auth_requests_total Total requests evaluated by the authentication/authorization layer
+# TYPE gateway_auth_requests_total counter
+gateway_auth_requests_total{result="allowed",route="secure-admin-route"} 10002.0
+gateway_auth_requests_total{result="unauthorized",route="secure-admin-route"} 1.0

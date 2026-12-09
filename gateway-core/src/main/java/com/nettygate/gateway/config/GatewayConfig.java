@@ -2,6 +2,7 @@ package com.nettygate.gateway.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.nettygate.gateway.security.AuthManager;
 import com.nettygate.common.model.ConfigSnapshot;
 import com.nettygate.common.model.Route;
 import com.nettygate.common.model.UpstreamGroup;
@@ -20,9 +21,21 @@ public record GatewayConfig(
         PoolConfig pool,
         ResilienceConfig resilience,
         RedisConfig redis,
+        SecurityConfig security,
         Map<String, UpstreamGroup> upstreamGroups,
         List<Route> routes
 ) {
+    // Backward-compatible 6-arg constructor (Phase 8 tests)
+    public GatewayConfig(
+            ServerConfig server,
+            PoolConfig pool,
+            ResilienceConfig resilience,
+            RedisConfig redis,
+            Map<String, UpstreamGroup> upstreams,
+            List<Route> routes
+    ) {
+        this(server, pool, resilience, redis, SecurityConfig.defaults(), upstreams, routes);
+    }
 
     public GatewayConfig(
             ServerConfig server,
@@ -30,9 +43,10 @@ public record GatewayConfig(
             Map<String, UpstreamGroup> upstreamGroups,
             List<Route> routes
     ) {
-        this(server, pool, ResilienceConfig.defaults(), RedisConfig.defaults(), upstreamGroups, routes);
+        this(server, pool, ResilienceConfig.defaults(), RedisConfig.defaults(), SecurityConfig.defaults(), upstreamGroups, routes);
     }
 
+    // Backward-compatible 5-arg constructor (Phase 7 tests)
     public GatewayConfig(
             ServerConfig server,
             PoolConfig pool,
@@ -40,11 +54,15 @@ public record GatewayConfig(
             Map<String, UpstreamGroup> upstreams,
             List<Route> routes
     ) {
-        this(server, pool, resilience, RedisConfig.defaults(), upstreams, routes);
+        this(server, pool, resilience, RedisConfig.defaults(), SecurityConfig.defaults(), upstreams, routes);
     }
 
     public RedisConfig redisOrDefault() {
         return redis != null ? redis : RedisConfig.defaults();
+    }
+
+    public SecurityConfig securityOrDefault() {
+        return security != null ? security : SecurityConfig.defaults();
     }
 
     public record ServerConfig(
@@ -147,6 +165,20 @@ public record GatewayConfig(
     ) {
         public static RedisConfig defaults() {
             return new RedisConfig(true, "127.0.0.1", 6379, 50L);
+        }
+    }
+
+    public record SecurityConfig(
+            String jwtSecret,
+            String jwtIssuer,
+            Map<String, AuthManager.ApiKeyPrincipal> apiKeys
+    ) {
+        public static SecurityConfig defaults() {
+            return new SecurityConfig(
+                    "nettygate-dev-secret-key-minimum-32-bytes!!",
+                    "nettygate-auth",
+                    Map.of()
+            );
         }
     }
 }

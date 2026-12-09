@@ -97,6 +97,15 @@ public class MetricsRegistry {
                 .increment();
     }
 
+    public void recordAuth(String routeId, String result) {
+        Counter.builder("gateway_auth_requests_total")
+                .description("Total requests evaluated by the authentication/authorization layer")
+                .tag("route", sanitize(routeId))
+                .tag("result", sanitize(result))
+                .register(registry)
+                .increment();
+    }
+
     public void requestCompleted(String route, int statusCode, long durationNanos) {
         inFlightRequests.decrement();
         String statusClass = (statusCode / 100) + "xx";
