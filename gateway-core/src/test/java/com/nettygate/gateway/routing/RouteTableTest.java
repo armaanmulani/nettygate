@@ -40,7 +40,7 @@ class RouteTableTest {
         // Longest prefix wins and stripPrefix removes "/api/v1"
         RouteMatch v1 = table.match("example.com", "/api/v1/users?active=true").orElseThrow();
         assertThat(v1.route().id()).isEqualTo("api-v1-route");
-        assertThat(v1.upstreamGroup().name()).isEqualTo("group-b");
+        assertThat(v1.upstreamCluster().name()).isEqualTo("group-b");
         assertThat(v1.rewrittenUri()).isEqualTo("/users?active=true");
 
         // Segment boundary: "/apiv2" must NOT match "/api", falls back to "/"
@@ -58,7 +58,7 @@ class RouteTableTest {
 
         RouteMatch vip = table.match("vip.nettygate.local:8000", "/api/orders").orElseThrow();
         assertThat(vip.route().id()).isEqualTo("vip-host-route");
-        assertThat(vip.upstreamGroup().name()).isEqualTo("group-b");
+        assertThat(vip.upstreamCluster().name()).isEqualTo("group-b");
     }
 
     @Test

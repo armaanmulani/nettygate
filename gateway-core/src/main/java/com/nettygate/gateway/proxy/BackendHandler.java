@@ -1,5 +1,6 @@
 package com.nettygate.gateway.proxy;
 
+import com.nettygate.gateway.lb.TargetStats;
 import com.nettygate.gateway.pool.PooledConnection;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -16,51 +17,65 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
     private static final Logger log = LoggerFactory.getLogger(BackendHandler.class);
 
     private PooledConnection pooledConnection;
+    private TargetStats targetStats;
     private Channel clientChannel;
     private String requestId;
     private boolean keepClientAlive;
     private boolean responseRelayed;
+    private boolean statsRecorded;
 
     public BackendHandler() {
         super(false);
     }
 
-    public void attachRequest(PooledConnection conn, Channel clientChannel, String requestId, boolean keepClientAlive) {
+    public void attachRequest(
+            PooledConnection conn,
+            TargetStats targetStats,
+            Channel clientChannel,
+            String requestId,
+            boolean keepClientAlive
+    ) {
         this.pooledConnection = conn;
+        this.targetStats = targetStats;
         this.clientChannel = clientChannel;
         this.requestId = requestId;
         this.keepClientAlive = keepClientAlive;
         this.responseRelayed = false;
+        this.statsRecorded = false;
     }
 
     public void detachRequest() {
         this.pooledConnection = null;
+        this.targetStats = null;
         this.clientChannel = null;
         this.requestId = null;
         this.keepClientAlive = false;
         this.responseRelayed = false;
+        this.statsRecorded = false;
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse response) {
         PooledConnection conn = this.pooledConnection;
+        TargetStats stats = this.targetStats;
         Channel client = this.clientChannel;
         String reqId = this.requestId;
         boolean keepClient = this.keepClientAlive;
 
         if (conn == null || client == null) {
-            // Unsolicited data on an idle pooled socket -> poison and close it
             response.release();
             ctx.close();
             return;
         }
 
         this.responseRelayed = true;
+        int statusCode = response.status().code();
+        recordOutcome(stats, statusCode < 500);
+
         boolean upstreamKeepAlive = HttpUtil.isKeepAlive(response);
 
         if (!client.isActive()) {
             response.release();
-            // Response was fully read cleanly, so socket can still be reused if upstream allows keep-alive
             conn.release(upstreamKeepAlive);
             return;
         }
@@ -72,16 +87,18 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
             writeFuture.addListener(ChannelFutureListener.CLOSE);
         }
 
-        // Return healthy connection back to the EventLoop pool!
         conn.release(upstreamKeepAlive);
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
         PooledConnection conn = this.pooledConnection;
+        TargetStats stats = this.targetStats;
         Channel client = this.clientChannel;
         String reqId = this.requestId;
         boolean relayed = this.responseRelayed;
+
+        recordOutcome(stats, false);
 
         if (conn != null) {
             conn.release(false);
@@ -102,9 +119,12 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         PooledConnection conn = this.pooledConnection;
+        TargetStats stats = this.targetStats;
         Channel client = this.clientChannel;
         String reqId = this.requestId;
         boolean relayed = this.responseRelayed;
+
+        recordOutcome(stats, false);
 
         log.error("Upstream handler exception [requestId={}]", reqId, cause);
         if (conn != null) {
@@ -121,6 +141,17 @@ public class BackendHandler extends SimpleChannelInboundHandler<FullHttpResponse
                     "Upstream communication failure",
                     reqId
             );
+        }
+    }
+
+    private void recordOutcome(TargetStats stats, boolean success) {
+        if (stats != null && !statsRecorded) {
+            statsRecorded = true;
+            if (success) {
+                stats.onRequestSuccess();
+            } else {
+                stats.onRequestFailure();
+            }
         }
     }
 }
