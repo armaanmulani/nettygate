@@ -1,0 +1,53 @@
+server:
+  port: 8000
+  managementPort: 8081
+  bossThreads: 1
+  workerThreads: 4
+  maxRequestBytes: 1048576
+  connectTimeoutMs: 2000
+  accessLogEnabled: false
+
+pool:
+  maxConnectionsPerEventLoop: 64
+  maxPendingAcquires: 256
+  maxIdleMs: 15000
+  acquireTimeoutMs: 1000
+
+redis:
+  enabled: true
+  host: redis
+  port: 6379
+  commandTimeoutMs: 50
+
+controlPlane:
+  enabled: true
+  url: http://control-plane:8090
+  kafkaBootstrapServers: kafka:29092
+  kafkaTopic: nettygate.config.events
+  pollIntervalMs: 2000
+
+upstreamGroups:
+  backends:
+    name: backends
+    loadBalancerAlgorithm: ROUND_ROBIN
+    targets:
+      - id: backend-1
+        host: backend-1
+        port: 9001
+        weight: 1
+      - id: backend-2
+        host: backend-2
+        port: 9002
+        weight: 1
+      - id: backend-3
+        host: backend-3
+        port: 9003
+        weight: 1
+
+routes:
+  - id: api-ping
+    host: ""
+    pathPrefix: /api
+    upstreamGroupName: backends
+    stripPrefix: true
+    timeoutMs: 2000

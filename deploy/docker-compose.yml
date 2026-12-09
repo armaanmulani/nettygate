@@ -33,10 +33,11 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -92,6 +93,42 @@ services:
       timeout: 3s
       retries: 5
 
+  control-plane:
+    profiles: ["full-stack"]
+    build:
+      context: ..
+      dockerfile: control-plane/Dockerfile
+    container_name: nettygate-control-plane
+    ports:
+      - "8090:8090"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/nettygate
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  gateway-core:
+    profiles: ["full-stack"]
+    build:
+      context: ..
+      dockerfile: gateway-core/Dockerfile
+    container_name: nettygate-data-plane
+    ports:
+      - "8000:8000"
+      - "8081:8081"
+    volumes:
+      - ./gateway-docker.yml:/app/config/gateway-docker.yml:ro
+    environment:
+      GATEWAY_CONFIG: /app/config/gateway-docker.yml
+    depends_on:
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_started
+
   prometheus:
     image: prom/prometheus:v3.0.1
     container_name: nettygate-prometheus
@@ -114,5 +151,8 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus

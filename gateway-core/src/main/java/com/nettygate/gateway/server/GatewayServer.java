@@ -128,12 +128,17 @@ public class GatewayServer {
     }
 
     public void stop() {
-        log.info("Shutting down NettyGate...");
+        log.info("Shutting down NettyGate (draining active connections)...");
         if (managementServer != null) {
             managementServer.setReady(false);
         }
         if (serverChannel != null) {
             serverChannel.close().syncUninterruptibly();
+        }
+        try {
+            Thread.sleep(250);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         if (connectionPool != null) {
             connectionPool.closeAll();
@@ -142,10 +147,10 @@ public class GatewayServer {
             rateLimitManager.close();
         }
         if (workerGroup != null) {
-            workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
+            workerGroup.shutdownGracefully(100, 5000, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
         if (bossGroup != null) {
-            bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
+            bossGroup.shutdownGracefully(0, 2000, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
         if (managementServer != null) {
             managementServer.stop();

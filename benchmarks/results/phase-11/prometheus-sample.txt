@@ -1,0 +1,8 @@
+gateway_active_connections 0.0
+gateway_inflight_requests 4.0
+gateway_pool_hits_total 74238.0
+gateway_pool_misses_total 770.0
+gateway_pool_rejected_total 0.0
+gateway_request_duration_seconds_count{route="api-hello",status_class="4xx"} 40003
+gateway_request_duration_seconds_count{route="api-ping",status_class="2xx"} 20001
+gateway_request_duration_seconds_count{route="dynamic-hello",status_class="2xx"} 15000
