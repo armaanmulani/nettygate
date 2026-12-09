@@ -11,7 +11,14 @@ public record ConfigSnapshot(
         List<Route> routes
 ) {
     public ConfigSnapshot {
-        upstreamGroups = upstreamGroups == null ? Map.of() : Map.copyOf(upstreamGroups);
-        routes = routes == null ? List.of() : List.copyOf(routes);
+        if (generatedAt == null) {
+            generatedAt = Instant.now();
+        }
+        if (upstreamGroups == null) {
+            upstreamGroups = Map.of();
+        }
+        if (routes == null) {
+            routes = List.of();
+        }
     }
 }

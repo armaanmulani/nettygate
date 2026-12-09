@@ -22,28 +22,33 @@ public record GatewayConfig(
         ResilienceConfig resilience,
         RedisConfig redis,
         SecurityConfig security,
+        ControlPlaneConfig controlPlane,
         Map<String, UpstreamGroup> upstreamGroups,
         List<Route> routes
 ) {
+    // Backward-compatible 7-arg constructor (Phase 9 tests)
+    public GatewayConfig(
+            ServerConfig server,
+            PoolConfig pool,
+            ResilienceConfig resilience,
+            RedisConfig redis,
+            SecurityConfig security,
+            Map<String, UpstreamGroup> upstreamGroups,
+            List<Route> routes
+    ) {
+        this(server, pool, resilience, redis, security, ControlPlaneConfig.defaults(), upstreamGroups, routes);
+    }
+
     // Backward-compatible 6-arg constructor (Phase 8 tests)
     public GatewayConfig(
             ServerConfig server,
             PoolConfig pool,
             ResilienceConfig resilience,
             RedisConfig redis,
-            Map<String, UpstreamGroup> upstreams,
-            List<Route> routes
-    ) {
-        this(server, pool, resilience, redis, SecurityConfig.defaults(), upstreams, routes);
-    }
-
-    public GatewayConfig(
-            ServerConfig server,
-            PoolConfig pool,
             Map<String, UpstreamGroup> upstreamGroups,
             List<Route> routes
     ) {
-        this(server, pool, ResilienceConfig.defaults(), RedisConfig.defaults(), SecurityConfig.defaults(), upstreamGroups, routes);
+        this(server, pool, resilience, redis, SecurityConfig.defaults(), ControlPlaneConfig.defaults(), upstreamGroups, routes);
     }
 
     // Backward-compatible 5-arg constructor (Phase 7 tests)
@@ -51,10 +56,20 @@ public record GatewayConfig(
             ServerConfig server,
             PoolConfig pool,
             ResilienceConfig resilience,
-            Map<String, UpstreamGroup> upstreams,
+            Map<String, UpstreamGroup> upstreamGroups,
             List<Route> routes
     ) {
-        this(server, pool, resilience, RedisConfig.defaults(), SecurityConfig.defaults(), upstreams, routes);
+        this(server, pool, resilience, RedisConfig.defaults(), SecurityConfig.defaults(), ControlPlaneConfig.defaults(), upstreamGroups, routes);
+    }
+
+    // Backward-compatible 4-arg constructor (Phase 5/6 integration tests)
+    public GatewayConfig(
+            ServerConfig server,
+            PoolConfig pool,
+            Map<String, UpstreamGroup> upstreamGroups,
+            List<Route> routes
+    ) {
+        this(server, pool, ResilienceConfig.defaults(), RedisConfig.defaults(), SecurityConfig.defaults(), ControlPlaneConfig.defaults(), upstreamGroups, routes);
     }
 
     public RedisConfig redisOrDefault() {
@@ -63,6 +78,10 @@ public record GatewayConfig(
 
     public SecurityConfig securityOrDefault() {
         return security != null ? security : SecurityConfig.defaults();
+    }
+
+    public ControlPlaneConfig controlPlaneOrDefault() {
+        return controlPlane != null ? controlPlane : ControlPlaneConfig.defaults();
     }
 
     public record ServerConfig(
@@ -178,6 +197,24 @@ public record GatewayConfig(
                     "nettygate-dev-secret-key-minimum-32-bytes!!",
                     "nettygate-auth",
                     Map.of()
+            );
+        }
+    }
+
+    public record ControlPlaneConfig(
+            boolean enabled,
+            String url,
+            String kafkaBootstrapServers,
+            String kafkaTopic,
+            long pollIntervalMs
+    ) {
+        public static ControlPlaneConfig defaults() {
+            return new ControlPlaneConfig(
+                    false,
+                    "http://localhost:8090",
+                    "localhost:9092",
+                    "nettygate.config.events",
+                    5000L
             );
         }
     }
