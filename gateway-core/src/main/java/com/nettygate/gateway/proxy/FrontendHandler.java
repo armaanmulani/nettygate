@@ -1,6 +1,8 @@
 package com.nettygate.gateway.proxy;
 
 import com.nettygate.common.model.UpstreamTarget;
+import com.nettygate.gateway.lb.LoadBalancerContext;
+import com.nettygate.gateway.lb.TargetStats;
 import com.nettygate.gateway.pool.PoolExhaustedException;
 import com.nettygate.gateway.pool.PooledConnection;
 import com.nettygate.gateway.pool.UpstreamConnectionPool;
@@ -18,7 +20,6 @@ import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.util.List;
 import java.util.Optional;
 
 public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
@@ -74,28 +75,37 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         RouteMatch match = matchOpt.get();
         ctx.channel().attr(RequestAttributes.ROUTE_ID).set(match.route().id());
 
-        List<UpstreamTarget> targets = match.upstreamGroup().targets();
-        if (targets.isEmpty()) {
+        LoadBalancerContext lbCtx = new LoadBalancerContext(
+                request.headers().get("X-Hash-Key"),
+                clientIp,
+                request.uri()
+        );
+        Optional<TargetStats> chosenOpt = match.upstreamCluster().choose(lbCtx);
+
+        if (chosenOpt.isEmpty()) {
             ReferenceCountUtil.release(request);
             ErrorResponses.sendAndClose(
                     ctx.channel(),
                     HttpResponseStatus.SERVICE_UNAVAILABLE,
                     "no_upstream_targets",
-                    "Upstream group has no configured targets",
+                    "Upstream cluster has no available targets",
                     requestId
             );
             return;
         }
 
-        UpstreamTarget target = targets.getFirst();
+        TargetStats targetStats = chosenOpt.get();
+        UpstreamTarget target = targetStats.target();
         InetSocketAddress upstreamAddress = new InetSocketAddress(target.host(), target.port());
         ctx.channel().attr(RequestAttributes.UPSTREAM_ADDR).set(target.host() + ":" + target.port());
         request.setUri(match.rewrittenUri());
 
+        targetStats.onRequestStart();
         Future<PooledConnection> acquireFuture = connectionPool.acquire(ctx.channel().eventLoop(), upstreamAddress);
 
         acquireFuture.addListener((Future<PooledConnection> future) -> {
             if (!future.isSuccess()) {
+                targetStats.onRequestFailure();
                 ReferenceCountUtil.release(request);
                 Throwable cause = future.cause();
 
@@ -122,17 +132,19 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
             this.activeConnection = conn;
 
             if (!ctx.channel().isActive()) {
+                targetStats.onRequestSuccess();
                 ReferenceCountUtil.release(request);
-                // Socket has not sent anything yet, so it is clean and reusable
                 conn.release(true);
                 return;
             }
 
-            conn.backendHandler().attachRequest(conn, ctx.channel(), requestId, keepClientAlive);
+            conn.backendHandler().attachRequest(conn, targetStats, ctx.channel(), requestId, keepClientAlive);
 
             conn.channel().writeAndFlush(request).addListener((ChannelFuture writeFuture) -> {
                 if (!writeFuture.isSuccess()) {
                     log.warn("Failed writing request to upstream [requestId={}]", requestId, writeFuture.cause());
+                    targetStats.onRequestFailure();
+                    conn.backendHandler().detachRequest();
                     conn.release(false);
                 }
             });
@@ -142,7 +154,6 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
         if (activeConnection != null && activeConnection.isLeased()) {
-            // Client dropped mid-flight while response may still be arriving on the wire -> do not reuse dirty socket
             activeConnection.release(false);
             activeConnection = null;
         }

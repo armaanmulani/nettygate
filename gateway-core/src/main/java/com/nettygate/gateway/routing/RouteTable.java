@@ -3,57 +3,71 @@ package com.nettygate.gateway.routing;
 import com.nettygate.common.model.ConfigSnapshot;
 import com.nettygate.common.model.Route;
 import com.nettygate.common.model.UpstreamGroup;
+import com.nettygate.gateway.lb.UpstreamCluster;
 
-import java.util.Comparator;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 
 /**
  * Immutable routing table built from a ConfigSnapshot.
- * Safe for lock-free concurrent reads across all Netty EventLoop threads.
+ * Holds pre-built UpstreamClusters so all routes sharing a group share LB and outlier state.
  */
 public final class RouteTable {
 
     private record CompiledRoute(
             Route route,
-            String normalizedHost,   // empty string means wildcard
+            String normalizedHost,
             String normalizedPrefix,
-            UpstreamGroup upstreamGroup
+            UpstreamCluster upstreamCluster
     ) {}
 
     private final long version;
+    private final Map<String, UpstreamCluster> clusters;
     private final List<CompiledRoute> compiledRoutes;
 
-    private RouteTable(long version, List<CompiledRoute> compiledRoutes) {
+    private RouteTable(
+            long version,
+            Map<String, UpstreamCluster> clusters,
+            List<CompiledRoute> compiledRoutes
+    ) {
         this.version = version;
+        this.clusters = Map.copyOf(clusters);
         this.compiledRoutes = List.copyOf(compiledRoutes);
     }
 
     public static RouteTable fromSnapshot(ConfigSnapshot snapshot) {
-        Map<String, UpstreamGroup> groups = snapshot.upstreamGroups();
+        Map<String, UpstreamGroup> groups = snapshot.upstreamGroups() != null
+                ? snapshot.upstreamGroups()
+                : Map.of();
+
+        // Build one UpstreamCluster per UpstreamGroup once per snapshot
+        Map<String, UpstreamCluster> builtClusters = new LinkedHashMap<>();
+        for (Map.Entry<String, UpstreamGroup> entry : groups.entrySet()) {
+            builtClusters.put(entry.getKey(), new UpstreamCluster(entry.getValue()));
+        }
 
         List<CompiledRoute> routes = snapshot.routes().stream()
                 .map(r -> {
-                    UpstreamGroup group = groups.get(r.upstreamGroupName());
-                    if (group == null) {
+                    UpstreamCluster cluster = builtClusters.get(r.upstreamGroupName());
+                    if (cluster == null) {
                         throw new IllegalArgumentException(
                                 "Route '" + r.id() + "' references unknown upstreamGroup '" + r.upstreamGroupName() + "'"
                         );
                     }
                     String normHost = normalizeHost(r.host());
                     String normPrefix = PathNormalizer.normalizePrefix(r.pathPrefix());
-                    return new CompiledRoute(r, normHost, normPrefix, group);
+                    return new CompiledRoute(r, normHost, normPrefix, cluster);
                 })
-                // Sort by: 1) specific host before wildcard, 2) longest pathPrefix first
+                // Specific host before wildcard; longest pathPrefix first
                 .sorted(Comparator
                         .comparing((CompiledRoute cr) -> cr.normalizedHost().isEmpty())
-                        .thenComparing(cr -> cr.normalizedPrefix().length(), Comparator.reverseOrder())
+                        .thenComparing(
+                                (CompiledRoute cr) -> cr.normalizedPrefix().length(),
+                                Comparator.reverseOrder()
+                        )
                 )
                 .toList();
 
-        return new RouteTable(snapshot.version(), routes);
+        return new RouteTable(snapshot.version(), builtClusters, routes);
     }
 
     public Optional<RouteMatch> match(String hostHeader, String rawUri) {
@@ -68,7 +82,7 @@ public final class RouteTable {
                 String targetUri = cr.route().stripPrefix()
                         ? PathNormalizer.stripPrefix(rawUri, cr.normalizedPrefix())
                         : rawUri;
-                return Optional.of(new RouteMatch(cr.route(), cr.upstreamGroup(), targetUri));
+                return Optional.of(new RouteMatch(cr.route(), cr.upstreamCluster(), targetUri));
             }
         }
         return Optional.empty();
@@ -78,6 +92,10 @@ public final class RouteTable {
         return version;
     }
 
+    public Map<String, UpstreamCluster> clusters() {
+        return clusters;
+    }
+
     private static boolean matchesPrefix(String normalizedPath, String normalizedPrefix) {
         if ("/".equals(normalizedPrefix)) {
             return true;
@@ -85,7 +103,6 @@ public final class RouteTable {
         if (!normalizedPath.startsWith(normalizedPrefix)) {
             return false;
         }
-        // Enforce segment boundary: "/api" matches "/api" or "/api/users", NOT "/apiv2"
         return normalizedPath.length() == normalizedPrefix.length()
                 || normalizedPath.charAt(normalizedPrefix.length()) == '/';
     }
