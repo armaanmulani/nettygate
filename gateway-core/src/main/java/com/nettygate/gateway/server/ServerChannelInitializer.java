@@ -1,5 +1,6 @@
 package com.nettygate.gateway.server;
 
+import com.nettygate.gateway.config.GatewayConfig.ResilienceConfig;
 import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.metrics.RequestMetricsHandler;
 import com.nettygate.gateway.pool.UpstreamConnectionPool;
@@ -16,6 +17,7 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
 
     private final UpstreamConnectionPool connectionPool;
     private final ConfigHolder configHolder;
+    private final ResilienceConfig resilienceConfig;
     private final int maxRequestBytes;
     private final MetricsRegistry metricsRegistry;
     private final boolean accessLogEnabled;
@@ -23,12 +25,14 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
     public ServerChannelInitializer(
             UpstreamConnectionPool connectionPool,
             ConfigHolder configHolder,
+            ResilienceConfig resilienceConfig,
             int maxRequestBytes,
             MetricsRegistry metricsRegistry,
             boolean accessLogEnabled
     ) {
         this.connectionPool = connectionPool;
         this.configHolder = configHolder;
+        this.resilienceConfig = resilienceConfig;
         this.maxRequestBytes = maxRequestBytes;
         this.metricsRegistry = metricsRegistry;
         this.accessLogEnabled = accessLogEnabled;
@@ -41,6 +45,11 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
         p.addLast("expectContinue", new HttpServerExpectContinueHandler());
         p.addLast("aggregator", new HttpObjectAggregator(maxRequestBytes));
         p.addLast("metrics", new RequestMetricsHandler(metricsRegistry, accessLogEnabled));
-        p.addLast("frontendHandler", new FrontendHandler(connectionPool, configHolder));
+        p.addLast("frontendHandler", new FrontendHandler(
+                connectionPool,
+                configHolder,
+                resilienceConfig,
+                metricsRegistry
+        ));
     }
 }

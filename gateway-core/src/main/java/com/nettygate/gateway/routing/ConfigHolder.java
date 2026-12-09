@@ -1,43 +1,49 @@
 package com.nettygate.gateway.routing;
 
 import com.nettygate.common.model.ConfigSnapshot;
+import com.nettygate.gateway.config.GatewayConfig.ResilienceConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicReference;
 
-public class ConfigHolder {
+public final class ConfigHolder {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigHolder.class);
 
-    private final AtomicReference<RouteTable> tableRef;
+    private final ResilienceConfig resilienceConfig;
+    private final AtomicReference<RouteTable> activeTable;
 
     public ConfigHolder(ConfigSnapshot initialSnapshot) {
-        this.tableRef = new AtomicReference<>(RouteTable.fromSnapshot(initialSnapshot));
+        this(initialSnapshot, ResilienceConfig.defaults());
     }
 
-    /**
-     * Lock-free hot-path lookup. Call once per request.
-     */
+    public ConfigHolder(ConfigSnapshot initialSnapshot, ResilienceConfig resilienceConfig) {
+        this.resilienceConfig = resilienceConfig != null ? resilienceConfig : ResilienceConfig.defaults();
+        this.activeTable = new AtomicReference<>(RouteTable.fromSnapshot(initialSnapshot, this.resilienceConfig));
+    }
+
     public RouteTable current() {
-        return tableRef.get();
+        return activeTable.get();
     }
 
-    /**
-     * Validates and atomically swaps the active RouteTable if the incoming version is newer.
-     */
-    public boolean swap(ConfigSnapshot newSnapshot) {
-        RouteTable nextTable = RouteTable.fromSnapshot(newSnapshot);
-        while (true) {
-            RouteTable current = tableRef.get();
-            if (nextTable.version() <= current.version()) {
-                log.debug("Ignoring stale config version {} (current={})", nextTable.version(), current.version());
-                return false;
-            }
-            if (tableRef.compareAndSet(current, nextTable)) {
-                log.info("Swapped active RouteTable to version {}", nextTable.version());
-                return true;
-            }
+    public synchronized boolean swap(ConfigSnapshot newSnapshot) {
+        RouteTable current = activeTable.get();
+        if (newSnapshot == null || newSnapshot.version() <= current.version()) {
+            return false;
         }
+        RouteTable nextTable = RouteTable.fromSnapshot(newSnapshot, resilienceConfig);
+        activeTable.set(nextTable);
+        log.info("Swapped active RouteTable to config version {}", nextTable.version());
+        return true;
+    }
+
+    public synchronized RouteTable update(ConfigSnapshot newSnapshot) {
+        if (!swap(newSnapshot)) {
+            throw new IllegalArgumentException(
+                    "Incoming config version must be greater than active version " + activeTable.get().version()
+            );
+        }
+        return activeTable.get();
     }
 }

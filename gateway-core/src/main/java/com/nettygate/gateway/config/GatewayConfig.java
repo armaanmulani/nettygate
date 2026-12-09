@@ -6,7 +6,9 @@ import com.nettygate.common.model.ConfigSnapshot;
 import com.nettygate.common.model.Route;
 import com.nettygate.common.model.UpstreamGroup;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -16,9 +18,20 @@ import java.util.Map;
 public record GatewayConfig(
         ServerConfig server,
         PoolConfig pool,
+        ResilienceConfig resilience,
         Map<String, UpstreamGroup> upstreamGroups,
         List<Route> routes
 ) {
+
+    public GatewayConfig(
+            ServerConfig server,
+            PoolConfig pool,
+            Map<String, UpstreamGroup> upstreamGroups,
+            List<Route> routes
+    ) {
+        this(server, pool, ResilienceConfig.defaults(), upstreamGroups, routes);
+    }
+
     public record ServerConfig(
             int port,
             int managementPort,
@@ -40,6 +53,46 @@ public record GatewayConfig(
         }
     }
 
+    public record CircuitBreakerConfig(
+            int slidingWindowSize,
+            int minimumCalls,
+            double failureRateThreshold,
+            long openDurationMs,
+            int permittedHalfOpenCalls
+    ) {
+        public static CircuitBreakerConfig defaults() {
+            return new CircuitBreakerConfig(20, 10, 0.50, 10_000L, 3);
+        }
+    }
+
+    public record ResilienceConfig(
+            int defaultTimeoutMs,
+            int maxRetries,
+            long baseBackoffMs,
+            long maxBackoffMs,
+            double retryBudgetPercent,
+            CircuitBreakerConfig circuitBreaker
+    ) {
+        public static ResilienceConfig defaults() {
+            return new ResilienceConfig(
+                    3000,
+                    2,
+                    25L,
+                    250L,
+                    0.20,
+                    CircuitBreakerConfig.defaults()
+            );
+        }
+    }
+
+    public PoolConfig poolOrDefault() {
+        return pool != null ? pool : PoolConfig.defaults();
+    }
+
+    public ResilienceConfig resilienceOrDefault() {
+        return resilience != null ? resilience : ResilienceConfig.defaults();
+    }
+
     public ConfigSnapshot toInitialSnapshot() {
         return new ConfigSnapshot(
                 1L,
@@ -50,51 +103,25 @@ public record GatewayConfig(
     }
 
     public static GatewayConfig load() {
+        return load(System.getenv("GATEWAY_CONFIG"));
+    }
+
+    public static GatewayConfig load(String externalPath) {
+        ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
         try {
-            ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
-            String externalPath = System.getenv("GATEWAY_CONFIG");
-            GatewayConfig cfg;
             if (externalPath != null && !externalPath.isBlank()) {
-                try (InputStream in = Files.newInputStream(Path.of(externalPath))) {
-                    cfg = mapper.readValue(in, GatewayConfig.class);
-                }
-            } else {
-                try (InputStream in = GatewayConfig.class.getResourceAsStream("/gateway.yml")) {
-                    cfg = mapper.readValue(in, GatewayConfig.class);
+                try (InputStream is = Files.newInputStream(Path.of(externalPath))) {
+                    return mapper.readValue(is, GatewayConfig.class);
                 }
             }
-            return applyEnvOverrides(cfg);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to load gateway configuration", e);
+            try (InputStream is = GatewayConfig.class.getClassLoader().getResourceAsStream("gateway.yml")) {
+                if (is == null) {
+                    throw new IllegalStateException("gateway.yml not found on classpath");
+                }
+                return mapper.readValue(is, GatewayConfig.class);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to load gateway configuration", e);
         }
-    }
-
-    private static GatewayConfig applyEnvOverrides(GatewayConfig cfg) {
-        int port = envInt("GATEWAY_PORT", cfg.server().port());
-        int mgmtPort = envInt("MANAGEMENT_PORT", cfg.server().managementPort());
-        boolean accessLog = Boolean.parseBoolean(
-                System.getenv().getOrDefault("ACCESS_LOG_ENABLED", String.valueOf(cfg.server().accessLogEnabled()))
-        );
-        PoolConfig poolCfg = cfg.pool() != null ? cfg.pool() : PoolConfig.defaults();
-
-        return new GatewayConfig(
-                new ServerConfig(
-                        port,
-                        mgmtPort,
-                        cfg.server().bossThreads(),
-                        cfg.server().workerThreads(),
-                        cfg.server().maxRequestBytes(),
-                        cfg.server().connectTimeoutMs(),
-                        accessLog
-                ),
-                poolCfg,
-                cfg.upstreamGroups(),
-                cfg.routes()
-        );
-    }
-
-    private static int envInt(String key, int fallback) {
-        String val = System.getenv(key);
-        return (val != null && !val.isBlank()) ? Integer.parseInt(val) : fallback;
     }
 }
