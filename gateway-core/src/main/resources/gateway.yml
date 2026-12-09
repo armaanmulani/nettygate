@@ -95,3 +95,10 @@ security:
     "ng_live_partner_key_01":
       subject: "partner-service-1"
       roles: ["PARTNER", "READ"]
+
+controlPlane:
+  enabled: false
+  url: "http://localhost:8090"
+  kafkaBootstrapServers: "localhost:9092"
+  kafkaTopic: "nettygate.config.events"
+  pollIntervalMs: 5000

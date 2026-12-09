@@ -7,6 +7,8 @@ import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.ratelimit.RateLimitManager;
 import com.nettygate.gateway.routing.ConfigHolder;
 import com.nettygate.gateway.security.AuthManager;
+import com.nettygate.gateway.config.GatewayConfig.ControlPlaneConfig;
+import com.nettygate.gateway.sync.ControlPlaneSyncClient;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.WriteBufferWaterMark;
@@ -37,6 +39,7 @@ public class GatewayServer {
     private UpstreamConnectionPool connectionPool;
     private RateLimitManager rateLimitManager;
     private AuthManager authManager;
+    private ControlPlaneSyncClient controlPlaneSyncClient;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
@@ -54,6 +57,18 @@ public class GatewayServer {
                 configHolder
         );
         managementServer.start();
+
+        ControlPlaneConfig cpCfg = config.controlPlaneOrDefault();
+        if (cpCfg.enabled()) {
+            controlPlaneSyncClient = new ControlPlaneSyncClient(
+                    configHolder,
+                    cpCfg.url(),
+                    cpCfg.kafkaBootstrapServers(),
+                    cpCfg.kafkaTopic(),
+                    cpCfg.pollIntervalMs()
+            );
+            controlPlaneSyncClient.start();
+        }
 
         rateLimitManager = new RateLimitManager(config.redisOrDefault());
 
@@ -134,6 +149,10 @@ public class GatewayServer {
         }
         if (managementServer != null) {
             managementServer.stop();
+        }
+        if (controlPlaneSyncClient != null) {
+            controlPlaneSyncClient.close();
+            controlPlaneSyncClient = null;
         }
         log.info("NettyGate stopped cleanly.");
     }
