@@ -47,6 +47,15 @@ upstreamGroups:
         weight: 1
 
 routes:
+  - id: secure-admin-route
+    host: ""
+    pathPrefix: "/secure"
+    upstreamGroupName: core-backends
+    stripPrefix: true
+    timeoutMs: 3000
+    auth:
+      mode: "JWT"
+      requiredRoles: [ "ADMIN" ]
   - id: canary-route
     host: ""
     pathPrefix: "/canary"
@@ -72,8 +81,17 @@ routes:
       keyType: "CLIENT_IP"
       failOpen: true
 
+
 redis:
   enabled: true
   host: "127.0.0.1"
   port: 6379
   commandTimeoutMs: 50
+
+security:
+  jwtSecret: "nettygate-dev-secret-key-minimum-32-bytes!!"
+  jwtIssuer: "nettygate-auth"
+  apiKeys:
+    "ng_live_partner_key_01":
+      subject: "partner-service-1"
+      roles: ["PARTNER", "READ"]

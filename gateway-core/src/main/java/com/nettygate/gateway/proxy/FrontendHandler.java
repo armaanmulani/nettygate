@@ -17,6 +17,8 @@ import com.nettygate.gateway.resilience.UpstreamAttemptListener;
 import com.nettygate.gateway.routing.ConfigHolder;
 import com.nettygate.gateway.routing.RouteMatch;
 import com.nettygate.gateway.routing.RouteTable;
+import com.nettygate.gateway.security.AuthManager;
+import com.nettygate.gateway.security.AuthResult;
 import com.nettygate.gateway.util.RequestAttributes;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -44,6 +46,7 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
     private final UpstreamConnectionPool connectionPool;
     private final ConfigHolder configHolder;
     private final ResilienceConfig resilienceConfig;
+    private final AuthManager authManager;
     private final RateLimitManager rateLimitManager;
     private final MetricsRegistry metricsRegistry;
     private RequestExecution activeExecution;
@@ -52,6 +55,7 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
             UpstreamConnectionPool connectionPool,
             ConfigHolder configHolder,
             ResilienceConfig resilienceConfig,
+            AuthManager authManager,
             RateLimitManager rateLimitManager,
             MetricsRegistry metricsRegistry
     ) {
@@ -59,6 +63,7 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         this.connectionPool = connectionPool;
         this.configHolder = configHolder;
         this.resilienceConfig = resilienceConfig != null ? resilienceConfig : ResilienceConfig.defaults();
+        this.authManager = authManager;
         this.rateLimitManager = rateLimitManager;
         this.metricsRegistry = metricsRegistry;
     }
@@ -92,6 +97,26 @@ public class FrontendHandler extends SimpleChannelInboundHandler<FullHttpRequest
         ctx.channel().attr(RequestAttributes.ROUTE_ID).set(routeId);
         request.setUri(match.rewrittenUri());
 
+        // 1. Authenticate & authorize BEFORE rate limiting (prevents unauthenticated floods from draining quotas)
+        if (authManager != null) {
+            AuthResult authResult = authManager.authenticate(match.route(), request);
+            if (!authResult.authenticated()) {
+                ReferenceCountUtil.release(request);
+                if (authResult.forbidden()) {
+                    if (metricsRegistry != null) metricsRegistry.recordAuth(routeId, "forbidden");
+                    ErrorResponses.sendAndClose(ctx.channel(), HttpResponseStatus.FORBIDDEN, authResult.errorCode(), authResult.errorMessage(), requestId);
+                } else {
+                    if (metricsRegistry != null) metricsRegistry.recordAuth(routeId, "unauthorized");
+                    ErrorResponses.sendAndClose(ctx.channel(), HttpResponseStatus.UNAUTHORIZED, authResult.errorCode(), authResult.errorMessage(), requestId);
+                }
+                return;
+            }
+            if (match.route().auth() != null && !"NONE".equalsIgnoreCase(match.route().auth().mode()) && metricsRegistry != null) {
+                metricsRegistry.recordAuth(routeId, "allowed");
+            }
+        }
+
+        // 2. Evaluate rate limit (synchronous fast path when unthrottled)
         if (match.route().rateLimit() == null || rateLimitManager == null) {
             startExecution(ctx, request, match, clientIp, requestId, keepClientAlive, null);
             return;

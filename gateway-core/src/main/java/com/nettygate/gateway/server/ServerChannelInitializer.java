@@ -7,6 +7,7 @@ import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.proxy.FrontendHandler;
 import com.nettygate.gateway.ratelimit.RateLimitManager;
 import com.nettygate.gateway.routing.ConfigHolder;
+import com.nettygate.gateway.security.AuthManager;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.socket.SocketChannel;
@@ -19,6 +20,7 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
     private final UpstreamConnectionPool connectionPool;
     private final ConfigHolder configHolder;
     private final ResilienceConfig resilienceConfig;
+    private final AuthManager authManager;
     private final RateLimitManager rateLimitManager;
     private final int maxRequestBytes;
     private final MetricsRegistry metricsRegistry;
@@ -28,6 +30,7 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
             UpstreamConnectionPool connectionPool,
             ConfigHolder configHolder,
             ResilienceConfig resilienceConfig,
+            AuthManager authManager,
             RateLimitManager rateLimitManager,
             int maxRequestBytes,
             MetricsRegistry metricsRegistry,
@@ -36,6 +39,7 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
         this.connectionPool = connectionPool;
         this.configHolder = configHolder;
         this.resilienceConfig = resilienceConfig;
+        this.authManager = authManager;
         this.rateLimitManager = rateLimitManager;
         this.maxRequestBytes = maxRequestBytes;
         this.metricsRegistry = metricsRegistry;
@@ -53,6 +57,7 @@ public class ServerChannelInitializer extends ChannelInitializer<SocketChannel> 
                 connectionPool,
                 configHolder,
                 resilienceConfig,
+                authManager,
                 rateLimitManager,
                 metricsRegistry
         ));

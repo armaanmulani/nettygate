@@ -6,6 +6,7 @@ import com.nettygate.gateway.metrics.MetricsRegistry;
 import com.nettygate.gateway.pool.UpstreamConnectionPool;
 import com.nettygate.gateway.ratelimit.RateLimitManager;
 import com.nettygate.gateway.routing.ConfigHolder;
+import com.nettygate.gateway.security.AuthManager;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.WriteBufferWaterMark;
@@ -35,6 +36,7 @@ public class GatewayServer {
     private ManagementServer managementServer;
     private UpstreamConnectionPool connectionPool;
     private RateLimitManager rateLimitManager;
+    private AuthManager authManager;
 
     public GatewayServer(GatewayConfig config) {
         this.config = config;
@@ -45,6 +47,7 @@ public class GatewayServer {
     }
 
     public int start() throws InterruptedException {
+        authManager = new AuthManager(config.securityOrDefault());
         managementServer = new ManagementServer(
                 config.server().managementPort(),
                 metricsRegistry,
@@ -85,6 +88,7 @@ public class GatewayServer {
                         connectionPool,
                         configHolder,
                         config.resilienceOrDefault(),
+                        authManager,
                         rateLimitManager,
                         config.server().maxRequestBytes(),
                         metricsRegistry,
