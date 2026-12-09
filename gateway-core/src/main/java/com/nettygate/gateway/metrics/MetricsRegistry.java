@@ -88,6 +88,14 @@ public class MetricsRegistry {
                 .increment();
     }
 
+    public void recordRateLimit(String routeId, String result) {
+        Counter.builder("gateway_ratelimit_requests_total")
+                .description("Total requests evaluated by the rate limiter")
+                .tag("route", sanitize(routeId))
+                .tag("result", sanitize(result))
+                .register(registry)
+                .increment();
+    }
 
     public void requestCompleted(String route, int statusCode, long durationNanos) {
         inFlightRequests.decrement();
